@@ -35,7 +35,7 @@ jobs:
           Get-Item build\Release\WindowsInstantReplay.exe | Format-List Name, Length
 
       - name: Setup Python + Playwright for Live Windows VM LBBDSA Visual Audit
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -52,7 +52,7 @@ jobs:
           Get-Content lbbdsa_artifacts\lbbdsa_report.json
 
       - name: Upload LBBDSA Screenshots, GIF & Report Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-vm-lbbdsa-evidence
           path: lbbdsa_artifacts/
@@ -96,7 +96,7 @@ jobs:
 
       - name: Publish Permanent GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v4.0.0-cpp23' }}
           name: "Windows Instant Replay v4.0.0 (C++23 Cyberpunk 2077 2.5D HUD Edition)"
