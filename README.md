@@ -18,7 +18,7 @@ A **100% native Windows C++23** circular-buffer screen and WASAPI loopback audio
 Paste this into **Windows PowerShell** to always download and extract the latest Permanent GitHub Release into `WindowsInstantReplay_Latest`:
 
 ```powershell
-$r = Invoke-RestMethod 'https://api.github.com/repos/EienNoRyu/Windows-Instant-Replay/releases/latest'; $a = $r.assets | Where-Object { $_.name -like 'WindowsInstantReplay_*_Win64.zip' } | Select-Object -First 1; $z = Join-Path $env:TEMP $a.name; Invoke-WebRequest -Uri $a.browser_download_url -OutFile $z; Expand-Archive -Path $z -DestinationPath "$PWD\WindowsInstantReplay_Latest" -Force; Remove-Item $z -Force; Write-Host "Ready ($($r.tag_name)): $PWD\WindowsInstantReplay_Latest\WindowsInstantReplay-Cpp23\WindowsInstantReplay.exe" -ForegroundColor Green
+$r = Invoke-RestMethod 'https://api.github.com/repos/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/latest'; $a = $r.assets | Where-Object { $_.name -like 'WindowsInstantReplay_*_Win64.zip' } | Select-Object -First 1; $z = Join-Path $env:TEMP $a.name; Invoke-WebRequest -Uri $a.browser_download_url -OutFile $z; Expand-Archive -Path $z -DestinationPath "$PWD\WindowsInstantReplay_Latest" -Force; Remove-Item $z -Force; Write-Host "Ready ($($r.tag_name)): $PWD\WindowsInstantReplay_Latest\WindowsInstantReplay-Cpp23\WindowsInstantReplay.exe" -ForegroundColor Green
 ```
 
 ## Architecture & 1:1 Python-to-C++23 Parity
