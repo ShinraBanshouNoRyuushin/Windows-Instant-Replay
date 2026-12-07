@@ -62,7 +62,7 @@ def main():
     p_st = sub.add_parser("status")
     p_st.add_argument("--token-file", required=True)
     p_pr = sub.add_parser("pull-release")
-    p_pr.add_argument("--repo", default="EienNoRyu/Windows-Instant-Replay")
+    p_pr.add_argument("--repo", default="ShinraBanshouNoRyuushin/Windows-Instant-Replay")
     p_pr.add_argument("--dest", default="WindowsInstantReplay_Latest")
     args = ap.parse_args()
     if args.cmd == "status":
