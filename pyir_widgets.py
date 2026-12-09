@@ -87,7 +87,8 @@ QTextBrowser {{ background:#14161a; border:1px solid {C_BORDER}; border-radius:6
 """
 
 LABELS = {
-    "ffmpeg_source": "FFmpeg location", "ffmpeg_dir": "FFmpeg folder", "ffmpeg_report": "FFmpeg report file",
+    "ffmpeg_source": "FFmpeg location", "ffmpeg_channel": "FFmpeg update channel",
+    "ffmpeg_check_updates": "Check for a newer FFmpeg at start", "ffmpeg_dir": "FFmpeg folder", "ffmpeg_report": "FFmpeg report file",
     "capture": "Capture method", "capture_window": "Capture only program", "monitor": "Monitor",
     "region": "Region (gdigrab)", "draw_mouse": "Capture mouse cursor", "fps": "Frame rate (FPS)",
     "resolution": "Resolution", "video_encoder": "Video codec", "rate_control": "Rate control",
@@ -1041,13 +1042,14 @@ class DownloadDialog(QDialog):
     progress = Signal(str, float)
     done = Signal(bool, str)
 
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(self, parent: QWidget, channel: str = "stable") -> None:
         super().__init__(parent)
+        self.channel = channel
         self.setWindowTitle("Downloading FFmpeg")
         self.resize(560, 380)
         self.setModal(True)
         v = QVBoxLayout(self)
-        self.status = QLabel("Scanning download sources…")
+        self.status = QLabel("Looking up the newest FFmpeg release…")
         self.bar = QProgressBar()
         self.bar.setRange(0, 0)
         self.log = QPlainTextEdit()
@@ -1070,7 +1072,8 @@ class DownloadDialog(QDialog):
     def start(self) -> None:
         def work() -> None:
             try:
-                ff.download(lambda m, f: self.progress.emit(m, -1.0 if f is None else float(f)), self._cancel_evt)
+                ff.download(lambda m, f: self.progress.emit(m, -1.0 if f is None else float(f)), self._cancel_evt,
+                            channel=self.channel)
                 self.done.emit(True, "FFmpeg is ready.")
             except InterruptedError:
                 self.done.emit(False, "Download cancelled.")

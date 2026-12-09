@@ -1,5 +1,5 @@
 """
-Instant Replay - core engine (no GUI)  v2
+Instant Replay - core engine (no GUI)  v3
 
   Engine           one long-lived FFmpeg process + WASAPI loopback audio + rolling segments.
                    NEW: detects a lost screen capture (DXGI_ERROR_ACCESS_LOST when a fullscreen game
@@ -308,7 +308,7 @@ def capture_input_args(c: SimpleNamespace) -> tuple[list[str], bool]:
         return (["-f", "lavfi", "-i",
                  f"gfxcapture={target}:max_framerate={c.fps}:capture_cursor={int(c.draw_mouse)}"], True)
     if c.capture == "gdigrab":
-        a = ["-thread_queue_size", "512", "-f", "gdigrab", "-framerate", str(c.fps),
+        a = [*ff.tq(c.ffmpeg_path, 512), "-f", "gdigrab", "-framerate", str(c.fps),
              "-draw_mouse", str(int(c.draw_mouse))]
         if c.region:
             x, y, w, h = parse_region(c.region)
@@ -421,10 +421,10 @@ def build_cmd(c: SimpleNamespace, seg_dir: Path, nseg: int, audio: Any | None, s
     if c.audio_source == "wasapi":
         cmd += ["-f", "s16le", "-ar", "{pcm_rate}" if template else str(audio.rate),
                 "-ac", "{pcm_channels}" if template else str(audio.ch),
-                "-thread_queue_size", "4096", "-probesize", "65536", "-analyzeduration", "100000",
+                *ff.tq(c.ffmpeg_path, 4096), "-probesize", "65536", "-analyzeduration", "100000",
                 "-i", "pipe:0"]
     elif c.audio_source == "dshow":
-        cmd += ["-thread_queue_size", "4096", "-use_wallclock_as_timestamps", "1",
+        cmd += [*ff.tq(c.ffmpeg_path, 4096), "-use_wallclock_as_timestamps", "1",
                 "-audio_buffer_size", "50", "-f", "dshow", "-i", f"audio={c.dshow_device}"]
     cmd += video_encoder_args(c)
     vf = video_filter(c, gpu_frames)
@@ -684,7 +684,7 @@ class Engine:
         self.state, self.state_msg = "stopped", ""
         self.proc: subprocess.Popen | None = None
         self.audio: LoopbackAudio | None = None
-        self.tail: deque[str] = deque(maxlen=25)
+        self.tail: deque[str] = deque(maxlen=60)
         self.stats: dict[str, str] = {}
         self.buffer_filled = 0.0
         self.recoveries = 0
@@ -836,6 +836,8 @@ class Engine:
             self.audio.open_stream()
 
         cmd = record_argv(c, seg_dir, nseg, self.audio, start_num, offset)
+        if ff.DISABLED_INPUT_OPTS:                      # options this FFmpeg build refused earlier
+            cmd = ff.strip_options(cmd, ff.DISABLED_INPUT_OPTS)
         self.L.info("FFmpeg command: " + ff.join_cmdline(cmd))
         env = os.environ.copy()
         if c.ffmpeg_report:
@@ -916,6 +918,14 @@ class Engine:
                 self.L.exception("on_stats callback failed")
 
     # ---- supervision: dead FFmpeg OR dead capture ----------------------------------------
+    def _last_error_line(self) -> str:
+        """Most useful FFmpeg error line of the last launch (what to tell the user)."""
+        for ln in reversed(self.tail):
+            low = ln.lower()
+            if any(w in low for w in ERROR_WORDS) and "error parsing options" not in low:
+                return re.sub(r"^\[[^\]]+\]\s*", "", ln)[:240]
+        return (self.tail[-1] if self.tail else "no output from FFmpeg")[:240]
+
     def _frame_count(self) -> int:
         try:
             return int(self.stats.get("frame", 0) or 0)
@@ -928,6 +938,7 @@ class Engine:
         launch_t = time.time()
         last_frame, last_adv = -1, time.time()
         consecutive = 0
+        startup_fails = 0
         while not stop.wait(0.5):
             p = self.proc
             if p is None:
@@ -936,7 +947,7 @@ class Engine:
             dead = p.poll() is not None
             fr = self._frame_count()
             if fr != last_frame:
-                if self.state == "recovering" and fr > 0:
+                if self.state in ("recovering", "starting") and fr > 0:
                     self.L.info(f"capture is delivering frames again (frame {fr})")
                     self._set_state("recording")
                 last_frame, last_adv = fr, now
@@ -951,10 +962,52 @@ class Engine:
             if not (dead or lost):
                 continue
             planned, self._planned_restart = self._planned_restart, False
+            quick = (dead and not lost and not planned and fr <= 0 and now - launch_t < 12
+                     and not self._capture_lost.is_set())
             if lost:
                 self.L.error(f"VIDEO CAPTURE LOST: {reason}")
             else:
-                self.L.warning(f"FFmpeg exited (code {p.returncode})" + (" - planned restart" if planned else ""))
+                code = p.returncode if p.returncode is None or p.returncode < 2 ** 31 else p.returncode - 2 ** 32
+                self.L.warning(f"FFmpeg exited (code {code})" + (" - planned restart" if planned else "")
+                               + (" - during start-up, before any frame" if quick else ""))
+            if quick:
+                # FFmpeg never got going: this is a command / device problem, NOT a lost screen capture.
+                bad = ff.rejected_option(self.tail)
+                if bad and bad not in ff.DISABLED_INPUT_OPTS:
+                    ff.DISABLED_INPUT_OPTS.add(bad)
+                    self.L.warning(f"this FFmpeg build refuses -{bad} in front of an input - it is removed and "
+                                   "FFmpeg is started again")
+                    delay, startup_fails = 0.0, 0
+                else:
+                    startup_fails += 1
+                    why = self._last_error_line()
+                    self.L.error(f"FFmpeg could not start (attempt {startup_fails}/3): {why}")
+                    if startup_fails >= 3:
+                        self._kill_process()
+                        self._set_state("error", f"FFmpeg cannot start: {why}")
+                        return
+                    self._set_state("starting", why)
+                    delay = 1.5 * startup_fails
+                self._kill_process()
+                try:
+                    p.stdin.close()
+                except Exception:
+                    pass
+                if delay and stop.wait(delay):
+                    return
+                with self.lifecycle:
+                    if stop.is_set():
+                        return
+                    try:
+                        self._launch(keep_buffer=True)
+                        launch_t = time.time()
+                        last_frame, last_adv = -1, launch_t
+                    except Exception as e:
+                        self.L.exception("restart failed")
+                        self._set_state("error", f"restart failed: {e}")
+                        return
+                continue
+            startup_fails = 0
             if not planned:
                 tail = " ".join(self.tail).lower()
                 if "no encode device" in tail or "openencodesessionex" in tail:

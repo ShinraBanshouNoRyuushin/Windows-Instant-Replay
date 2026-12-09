@@ -44,6 +44,10 @@ SETTINGS: list[Setting] = [
     Setting("ffmpeg_source", "essentials", "where FFmpeg is taken from: the tool's essentials folder, "
             "a folder you choose, or PATH", "general", choices=("essentials", "custom", "path")),
     Setting("ffmpeg_dir", "", "folder that contains ffmpeg and ffprobe (source = custom)", "general"),
+    Setting("ffmpeg_channel", "stable", "which FFmpeg to download / update to: stable = newest release, "
+            "master = newest git build (newest features, less tested)", "general", choices=("stable", "master")),
+    Setting("ffmpeg_check_updates", True, "check at start whether a newer FFmpeg is out (it is never replaced "
+            "without asking)", "general"),
     Setting("loglevel", "auto", "FFmpeg's own log level (auto = info while logging at TRACE, otherwise "
             "warning). trace/debug/verbose are extremely chatty.", "general", choices=FFMPEG_LOGLEVELS),
     Setting("ffmpeg_report", False, "also let FFmpeg write its own -report file into the ffmpeg_logs "

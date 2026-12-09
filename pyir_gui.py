@@ -1,5 +1,5 @@
 """
-Instant Replay - GUI (PySide6)  v2
+Instant Replay - GUI (PySide6)  v3
 
     pip install PySide6 keyboard pyaudiowpatch psutil
     python pyir_gui.py            (pythonw pyir_gui.py runs it without a console window)
@@ -179,6 +179,7 @@ class MediaTab(QWidget):
 class SystemTab(QWidget):
     scan_done = Signal(object, object)
     ffmpeg_setup_requested = Signal()
+    ffmpeg_update_requested = Signal()
     verify_requested = Signal()
     preview_toast = Signal()
     preview_dash = Signal()
@@ -211,7 +212,14 @@ class SystemTab(QWidget):
         f3.addRow(self.ff_status)
         b = QPushButton("Download / locate FFmpeg…")
         b.clicked.connect(self.ffmpeg_setup_requested)
-        f3.addRow(b)
+        bu = QPushButton("Check for a newer FFmpeg…")
+        bu.clicked.connect(self.ffmpeg_update_requested)
+        row_b = QHBoxLayout()
+        row_b.addWidget(b)
+        row_b.addWidget(bu)
+        f3.addRow(row_b)
+        form.row(f3, "ffmpeg_channel")
+        form.row(f3, "ffmpeg_check_updates")
         form.row(f3, "loglevel")
         form.row(f3, "ffmpeg_report")
         form.row(f3, "stats_interval")
@@ -561,6 +569,7 @@ class Bridge(QObject):
     toast_ready = Signal(str, str, float)
     selftest_done = Signal(object)
     ffmpeg_status = Signal(object)
+    ffmpeg_update = Signal(object, bool)
 
 
 class MainWindow(QMainWindow):
@@ -671,6 +680,8 @@ class MainWindow(QMainWindow):
         self.media.selftest_requested.connect(self.run_selftest)
         self.media.help_requested.connect(lambda k: self.help.toggle(k))
         self.system.ffmpeg_setup_requested.connect(lambda: self.ensure_ffmpeg(force=True))
+        self.system.ffmpeg_update_requested.connect(lambda: self.check_ffmpeg_update(True))
+        self.bridge.ffmpeg_update.connect(self._on_ffmpeg_update)
         self.system.verify_requested.connect(self.verify_logs)
         self.system.preview_toast.connect(self.preview_toast)
         self.system.preview_dash.connect(self.dashboard.open_dashboard)
@@ -728,6 +739,8 @@ class MainWindow(QMainWindow):
         self.system.scan_devices()
         self._io_pool.submit(self._load_catalog)
         self.ensure_ffmpeg()
+        if self.cfg.get("_ffmpeg_ok") and self.cfg["ffmpeg_check_updates"]:
+            self.check_ffmpeg_update(False)
 
     def _load_catalog(self) -> None:
         try:
@@ -759,7 +772,7 @@ class MainWindow(QMainWindow):
         act = dlg.action()
         changed = False
         if act == "download":
-            dd = DownloadDialog(self)
+            dd = DownloadDialog(self, self.cfg["ffmpeg_channel"])
             dd.start()
             if dd.exec() and dd.ok:
                 self.cfg["ffmpeg_source"] = "essentials"
@@ -789,6 +802,80 @@ class MainWindow(QMainWindow):
             self.load_forms(self.cfg)
             self._io_pool.submit(self._load_catalog)
             L.info(f"FFmpeg ready: {self.cfg['_ffmpeg_where']}")
+        self._update_ffmpeg_ui()
+        self.reconcile()
+
+    # ------------------------------------------------------------------ FFmpeg update check / update
+    def check_ffmpeg_update(self, interactive: bool) -> None:
+        """Ask the internet (in a worker thread) whether a newer FFmpeg than the installed one exists."""
+        if not self.cfg.get("_ffmpeg_ok"):
+            if interactive:
+                self.ensure_ffmpeg(force=True)
+            return
+        ffm, ch = self.cfg["ffmpeg_path"], self.cfg["ffmpeg_channel"]
+        if interactive:
+            self.statusBar().showMessage("Checking for a newer FFmpeg…", 4000)
+
+        def work() -> None:
+            try:
+                r = ff.check_update(ffm, ch)
+            except Exception as e:
+                r = {"state": "error", "latest": "", "installed": "", "detail": f"{type(e).__name__}: {e}"}
+            L.info(f"FFmpeg update check ({ch}): {r['state']} - {r['detail']}")
+            self.bridge.ffmpeg_update.emit(r, interactive)
+
+        self._io_pool.submit(work)
+
+    @Slot(object, bool)
+    def _on_ffmpeg_update(self, r: dict, interactive: bool) -> None:
+        self._ff_update = r
+        if r["state"] == "update":
+            self.ffver.setText(f"FFmpeg {r['installed'].split(' ')[0]}  ⬆ newer available")
+            self.ffver.setToolTip(f"{r['detail']} - Tools > Check for a newer FFmpeg")
+            self.ffver.setStyleSheet(f"color:{C_WARN};")
+            if not interactive:
+                self.tray_msg("A newer FFmpeg is available", r["detail"])
+        else:
+            self.ffver.setStyleSheet("")
+            self.ffver.setToolTip(r["detail"])
+        if not interactive:
+            return
+        if r["state"] == "update":
+            ans = QMessageBox.question(
+                self, "FFmpeg update",
+                f"A newer FFmpeg is available.\n\n{r['detail']}\n\nDownload and install it now? "
+                "(Recording is paused while the files are replaced.)")
+            if ans == QMessageBox.StandardButton.Yes:
+                self.update_ffmpeg()
+        elif r["state"] == "current":
+            QMessageBox.information(self, "FFmpeg update", f"FFmpeg is up to date.\n\n{r['detail']}")
+        elif r["state"] == "unknown":
+            ans = QMessageBox.question(self, "FFmpeg update", f"{r['detail']}\n\nDownload the newest {self.cfg['ffmpeg_channel']} "
+                                       "build anyway?")
+            if ans == QMessageBox.StandardButton.Yes:
+                self.update_ffmpeg()
+        else:
+            QMessageBox.warning(self, "FFmpeg update", f"Could not check: {r['detail']}")
+
+    def update_ffmpeg(self) -> None:
+        """Download the newest FFmpeg into the essentials folder (recording is stopped while files are replaced)."""
+        was_running = self.engine.running
+        if was_running:
+            self.engine.stop()
+        dd = DownloadDialog(self, self.cfg["ffmpeg_channel"])
+        dd.start()
+        ok = bool(dd.exec() and dd.ok)
+        if not ok:
+            QMessageBox.warning(self, "FFmpeg update", dd.message or "The download did not finish.")
+        else:
+            self.cfg["ffmpeg_source"] = "essentials"
+            core.apply_tools(self.cfg)
+            core.save_config(self.cfg, core.CONFIG_PATH)
+            self.engine.set_config(self.cfg)
+            self.load_forms(self.cfg)
+            self._io_pool.submit(self._load_catalog)
+            self.ffver.setStyleSheet("")
+            L.info(f"FFmpeg updated: {ff.version(self.cfg['ffmpeg_path'])}")
         self._update_ffmpeg_ui()
         self.reconcile()
 
@@ -1329,6 +1416,7 @@ class MainWindow(QMainWindow):
         m_tools.addAction("Clips dashboard", self.dashboard.open_dashboard)
         m_tools.addAction("Test capture now", self.run_selftest)
         m_tools.addAction("Set up / download FFmpeg…", lambda: self.ensure_ffmpeg(force=True))
+        m_tools.addAction("Check for a newer FFmpeg…", lambda: self.check_ffmpeg_update(True))
         m_tools.addAction("Video codec reference (?)", lambda: self.help.open("video"))
         m_tools.addAction("Audio codec reference (?)", lambda: self.help.open("audio"))
         m_tools.addSeparator()
