@@ -106,59 +106,21 @@ def _find_player_binary(names: tuple[str, ...]) -> str | None:
     return None
 
 
-def _make_bmp_header(w: int, h: int) -> bytes:
-    """Create a 54-byte top-down 24-bit uncompressed BMP header so QImage.fromData decodes BGR24 zero-copy."""
-    import struct
-    raw_size = w * h * 3
-    return struct.pack(
-        "<2sIHHIiiiHHIIiiII",
-        b"BM",
-        54 + raw_size,
-        0,
-        0,
-        54,
-        40,
-        w,
-        -h,  # negative height = top-down scanlines
-        1,
-        24,
-        0,
-        raw_size,
-        2835,
-        2835,
-        0,
-        0,
-    )
-
-
-def _read_exact(pipe, n: int) -> bytes:
-    """Read exactly n bytes from a pipe until n bytes are gathered or EOF is reached."""
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = pipe.read(n - len(buf))
-        if not chunk:
-            break
-        buf.extend(chunk)
-    return bytes(buf)
-
-
 class _FFmpegDirectWidget(QWidget):
     """
     Built-in Universal FFmpeg Pipe Player Widget.
     Decodes ANY codec / container supported by FFmpeg (including MPEG-TS with s302m, raw PCM in MP4/MKV/NUT,
-    HEVC, AV1, VP9, ProRes, FFV1) directly via ffmpeg.exe and paints frames inside Qt's QWidget pipeline,
-    working reliably even inside translucent (WS_EX_LAYERED) and no-activate (WS_EX_NOACTIVATE) overlays.
+    HEVC, AV1, VP9, ProRes, FFV1) directly via ffmpeg.exe without needing external codec packs.
     """
-    position_changed = Signal(int, int)       # (pos_ms, duration_ms)
-    state_changed = Signal(bool)              # playing?
+    position_changed = Signal(int, int)   # (pos_ms, duration_ms)
+    state_changed = Signal(bool)          # playing?
     playback_failed = Signal(str)
-    frame_ready = Signal(int, int)            # (pos_ms, duration_ms) delivered to GUI thread
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setStyleSheet("background:black;")
         self._frame: QImage | None = None
-        self._latest_bmp: bytes | None = None
+        self._lock = threading.Lock()
         self._stop_evt = threading.Event()
         self._pause_evt = threading.Event()
         self._pause_evt.set()  # set = playing, clear = paused
@@ -170,29 +132,12 @@ class _FFmpegDirectWidget(QWidget):
         self._path: Path | None = None
         self._cfg: dict[str, Any] = {}
         self._seek_gen = 0
-        self._eof = False
-        self._pending_seek_ms: int | None = None
-        self._seek_timer = QTimer(self)
-        self._seek_timer.setSingleShot(True)
-        self._seek_timer.setInterval(60)
-        self._seek_timer.timeout.connect(self._apply_pending_seek)
-        self.frame_ready.connect(self._on_frame_ready, Qt.ConnectionType.QueuedConnection)
-
-    @Slot(int, int)
-    def _on_frame_ready(self, pos_ms: int, dur_ms: int) -> None:
-        bmp = self._latest_bmp
-        if bmp is not None:
-            self._latest_bmp = None
-            img = QImage.fromData(bmp, "BMP")
-            if not img.isNull():
-                self._frame = img
-                self.update()
-        self.position_changed.emit(pos_ms, dur_ms)
 
     def paintEvent(self, ev) -> None:
         p = QPainter(self)
         p.fillRect(self.rect(), Qt.GlobalColor.black)
-        img = self._frame
+        with self._lock:
+            img = self._frame
         if img is not None and not img.isNull():
             scaled = img.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                 Qt.TransformationMode.SmoothTransformation)
@@ -201,36 +146,27 @@ class _FFmpegDirectWidget(QWidget):
             p.drawImage(x, y, scaled)
 
     def start_media(self, cfg: dict[str, Any], path: Path, start_ms: int = 0, volume: int = 70) -> bool:
-        same_path = (self._path == path and self._duration_ms > 0)
         self.stop_media()
         self._cfg = dict(cfg)
         self._path = path
         self._volume = max(0.0, min(1.0, volume / 100.0))
-        if not same_path:
-            dur_s = core.probe_duration(cfg, path) or 0.0
-            self._duration_ms = int(dur_s * 1000)
-        self._pos_ms = max(0, min(start_ms, self._duration_ms if self._duration_ms > 0 else start_ms))
-        self._eof = False
+        dur_s = core.probe_duration(cfg, path) or 0.0
+        self._duration_ms = int(dur_s * 1000)
+        self._pos_ms = max(0, min(start_ms, self._duration_ms or start_ms))
         self._stop_evt.clear()
         self._pause_evt.set()
         self._seek_gen += 1
         gen = self._seek_gen
-        L.info(f"universal player: starting FFmpeg direct playback for {path.name} "
-               f"(start={self._pos_ms / 1000.0:.2f}s, duration={self._duration_ms / 1000.0:.2f}s)")
-        t = threading.Thread(target=self._decode_loop, args=(self._cfg, path, self._pos_ms / 1000.0, gen),
+        t = threading.Thread(target=self._decode_loop, args=(cfg, path, self._pos_ms / 1000.0, gen),
                              name="ff-universal-player", daemon=True)
         t.start()
         self.state_changed.emit(True)
         return True
 
     def is_playing(self) -> bool:
-        return not self._stop_evt.is_set() and self._pause_evt.is_set() and not self._eof
+        return not self._stop_evt.is_set() and self._pause_evt.is_set()
 
     def toggle_pause(self) -> None:
-        if self._path is not None and (self._eof or self._stop_evt.is_set()):
-            restart_ms = 0 if self._pos_ms >= max(1, self._duration_ms - 300) else self._pos_ms
-            self.start_media(self._cfg, self._path, start_ms=restart_ms, volume=int(self._volume * 100))
-            return
         if self._pause_evt.is_set():
             self._pause_evt.clear()
             self.state_changed.emit(False)
@@ -244,20 +180,9 @@ class _FFmpegDirectWidget(QWidget):
     def seek_ms(self, ms: int) -> None:
         if self._path is None:
             return
-        self._pending_seek_ms = max(0, int(ms))
-        if not self._seek_timer.isActive():
-            self._seek_timer.start()
-
-    def _apply_pending_seek(self) -> None:
-        if self._pending_seek_ms is None or self._path is None:
-            return
-        ms = self._pending_seek_ms
-        self._pending_seek_ms = None
         self.start_media(self._cfg, self._path, start_ms=ms, volume=int(self._volume * 100))
 
     def stop_media(self) -> None:
-        self._seek_timer.stop()
-        self._pending_seek_ms = None
         self._stop_evt.set()
         self._pause_evt.set()
         for attr in ("_proc_v", "_proc_a"):
@@ -269,146 +194,95 @@ class _FFmpegDirectWidget(QWidget):
                 except Exception:
                     pass
 
-    def _resolve_ffmpeg(self, cfg: dict[str, Any]) -> str:
-        ffm = cfg.get("ffmpeg_path") or ""
-        if ffm and Path(ffm).is_file():
-            return str(ffm)
-        cand = core.ESSENTIALS_DIR / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
-        if cand.is_file():
-            return str(cand)
-        return shutil.which("ffmpeg") or "ffmpeg"
-
     def _decode_loop(self, cfg: dict[str, Any], path: Path, start_s: float, gen: int) -> None:
-        ffm = self._resolve_ffmpeg(cfg)
+        ffm = cfg.get("ffmpeg_path", "ffmpeg")
         w, h, fps = 960, 540, 30.0
         frame_bytes = w * h * 3
-        bmp_hdr = _make_bmp_header(w, h)
         seek_args = ["-ss", f"{start_s:.3f}"] if start_s > 0.05 else []
         cmd_v = [
             ffm, "-hide_banner", "-loglevel", "error",
-            "-threads", "4",
             *seek_args, "-i", str(path),
-            "-an", "-sn", "-dn",
             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps:g}",
-            "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"
         ]
-        proc_v: subprocess.Popen | None = None
         try:
-            proc_v = subprocess.Popen(cmd_v, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                      stdin=subprocess.DEVNULL, bufsize=frame_bytes * 2, **core.NOWIN)
-            if self._stop_evt.is_set() or gen != self._seek_gen:
-                proc_v.kill()
-                return
-            self._proc_v = proc_v
+            self._proc_v = subprocess.Popen(cmd_v, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                            stdin=subprocess.DEVNULL, **core.NOWIN)
         except Exception as e:
-            L.error(f"universal player failed to launch ffmpeg ({ffm}): {e}")
             if gen == self._seek_gen:
                 self.playback_failed.emit(str(e))
             return
 
-        t0: float | None = None
+        # Optional audio output thread via pyaudiowpatch if available
+        if core.pyaudio is not None:
+            threading.Thread(target=self._audio_loop, args=(ffm, path, start_s, gen),
+                             name="ff-universal-audio", daemon=True).start()
+
+        t0 = time.perf_counter()
         frame_idx = 0
         paused_accum = 0.0
         try:
             while not self._stop_evt.is_set() and gen == self._seek_gen:
                 if not self._pause_evt.is_set():
                     t_pause = time.perf_counter()
-                    while not self._pause_evt.wait(0.04):
+                    while not self._pause_evt.wait(0.05):
                         if self._stop_evt.is_set() or gen != self._seek_gen:
                             return
-                    if t0 is not None:
-                        paused_accum += time.perf_counter() - t_pause
-                if proc_v.stdout is None:
+                    paused_accum += time.perf_counter() - t_pause
+                raw = self._proc_v.stdout.read(frame_bytes)
+                if not raw or len(raw) < frame_bytes:
                     break
-                raw = _read_exact(proc_v.stdout, frame_bytes)
-                if len(raw) < frame_bytes:
-                    break
-                if t0 is None:
-                    t0 = time.perf_counter()
-                    L.info(f"universal player: first video frame decoded for {path.name} ({w}x{h} @ {fps:g} fps)")
-                    threading.Thread(target=self._audio_loop, args=(ffm, path, start_s, gen),
-                                     name="ff-universal-audio", daemon=True).start()
-                self._latest_bmp = bmp_hdr + raw
+                img = QImage(raw, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+                with self._lock:
+                    self._frame = img
+                self.update()
                 cur_s = start_s + frame_idx / fps
                 self._pos_ms = int(cur_s * 1000)
-                dur_ms = max(self._duration_ms, self._pos_ms, 1000)
-                self.frame_ready.emit(self._pos_ms, dur_ms)
+                if frame_idx % 3 == 0:
+                    self.position_changed.emit(self._pos_ms, max(self._duration_ms, self._pos_ms))
                 frame_idx += 1
                 target_t = t0 + paused_accum + frame_idx / fps
                 sleep_s = target_t - time.perf_counter()
                 if sleep_s > 0.002:
                     time.sleep(min(0.05, sleep_s))
         except Exception:
-            L.exception("universal player decode loop exception")
+            pass
         finally:
-            if frame_idx == 0 and gen == self._seek_gen and not self._stop_evt.is_set():
-                err_txt = ""
-                try:
-                    if proc_v and proc_v.stderr:
-                        err_txt = proc_v.stderr.read().decode("utf-8", "replace").strip()[-300:]
-                except Exception:
-                    pass
-                L.error(f"universal player decoded 0 frames for {path.name}: {err_txt}")
-                self.playback_failed.emit(err_txt or "0 frames decoded")
-            elif gen == self._seek_gen and not self._stop_evt.is_set():
-                self._eof = True
-                if self._duration_ms > 0:
-                    self._pos_ms = self._duration_ms
-                    self.frame_ready.emit(self._duration_ms, self._duration_ms)
+            if gen == self._seek_gen and not self._stop_evt.is_set():
                 self.state_changed.emit(False)
-            if proc_v is not None and proc_v.poll() is None:
-                try:
-                    proc_v.kill()
-                except Exception:
-                    pass
 
     def _audio_loop(self, ffm: str, path: Path, start_s: float, gen: int) -> None:
         seek_args = ["-ss", f"{start_s:.3f}"] if start_s > 0.05 else []
         cmd_a = [
             ffm, "-hide_banner", "-loglevel", "error",
             *seek_args, "-i", str(path),
-            "-vn", "-sn", "-dn", "-ac", "2", "-ar", "48000", "-f", "s16le", "pipe:1"
+            "-vn", "-ac", "2", "-ar", "48000", "-f", "s16le", "pipe:1"
         ]
         pa = None
         stream = None
         try:
-            if core.pyaudio is None:
-                return
             pa = core.pyaudio.PyAudio()
             stream = pa.open(format=core.pyaudio.paInt16, channels=2, rate=48000, output=True, frames_per_buffer=2048)
-            proc_a = subprocess.Popen(cmd_a, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                      stdin=subprocess.DEVNULL, bufsize=65536, **core.NOWIN)
-            if self._stop_evt.is_set() or gen != self._seek_gen:
-                proc_a.kill()
-                return
-            self._proc_a = proc_a
+            self._proc_a = subprocess.Popen(cmd_a, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                            stdin=subprocess.DEVNULL, **core.NOWIN)
             import array
             while not self._stop_evt.is_set() and gen == self._seek_gen:
                 if not self._pause_evt.is_set():
                     time.sleep(0.04)
                     continue
-                if proc_a.stdout is None:
-                    break
-                chunk = proc_a.stdout.read(4096)
+                chunk = self._proc_a.stdout.read(4096)
                 if not chunk:
                     break
                 vol = self._volume
-                if vol <= 0.005:
-                    chunk = b"\x00" * len(chunk)
-                elif abs(vol - 1.0) > 0.02 and len(chunk) % 2 == 0:
+                if abs(vol - 1.0) > 0.02 and len(chunk) % 2 == 0:
                     samples = array.array("h", chunk)
                     for i in range(len(samples)):
                         samples[i] = int(max(-32768, min(32767, samples[i] * vol)))
                     chunk = samples.tobytes()
                 stream.write(chunk)
-        except Exception as e:
-            L.trace(f"universal player audio loop note: {e}")
+        except Exception:
+            pass
         finally:
-            try:
-                if "proc_a" in locals() and proc_a is not None and proc_a.poll() is None:
-                    proc_a.kill()
-            except Exception:
-                pass
             try:
                 if stream:
                     stream.stop_stream()
@@ -1172,21 +1046,109 @@ class Dashboard(NoActivateMixin, QWidget):
 
     def _try_universal_engine(self, path: Path) -> bool:
         """
-        Play any clip using the built-in Universal FFmpeg Direct Pipe Decoder (_FFmpegDirectWidget).
-        Because Dashboard uses WS_EX_LAYERED (windowOpacity) and WS_EX_NOACTIVATE, foreign child HWNDs
-        (such as vlc.exe --drawable-hwnd) freeze on the first frame under Windows DWM, whereas
-        _FFmpegDirectWidget decodes every codec/container supported by FFmpeg and renders directly
-        via Qt's QPainter pipeline with full Seek, Play/Pause, and Volume control.
+        Attempt universal embedded playback in priority order:
+        1. libmpv (python-mpv module with hardware-accelerated decoding)
+        2. libvlc (python-vlc module)
+        3. Local mpv.exe embedded via --wid=<hwnd> + JSON IPC pipe
+        4. Local vlc.exe embedded via --drawable-hwnd=<hwnd>
         """
         cfg = self.get_cfg()
         if cfg.get("player_backend", "universal") not in ("universal", "auto"):
             return False
+        _ensure_player_dll_paths()
+        self.video_stack.setCurrentWidget(self._uni_surface)
+        hwnd = int(self._uni_surface.winId())
         dur_s = core.probe_duration(cfg, path) or 0.0
         self._uni_duration_ms = int(dur_s * 1000)
+        self._uni_pos_ms = 0
+        self._uni_paused = False
         self.pos.setRange(0, max(1, self._uni_duration_ms))
         self.pos.setValue(0)
         self.time.setText(f"0:00 / {fmt_clock(self._uni_duration_ms)}")
-        return self._play_via_ffmpeg_pipe(path)
+
+        # 1. Try python-mpv (libmpv hardware-accelerated universal decoder)
+        try:
+            import mpv
+            if self._mpv_player is None:
+                self._mpv_player = mpv.MPV(wid=str(hwnd), hwdec="auto", vo="gpu,direct3d,x11", keep_open="yes")
+            self._mpv_player.pause = False
+            self._mpv_player.volume = self.vol.value()
+            self._mpv_player.play(str(path))
+            self._active_engine = "mpv_lib"
+            self.btn_play.setText("Pause")
+            self._uni_poll.start()
+            L.info(f"universal player: playing {path.name} via embedded libmpv (python-mpv)")
+            return True
+        except Exception as e:
+            L.trace(f"python-mpv not used: {e}")
+
+        # 2. Try python-vlc (libvlc universal decoder)
+        try:
+            import vlc
+            if self._vlc_instance is None:
+                self._vlc_instance = vlc.Instance("--no-video-title-show", "--quiet")
+                self._vlc_player = self._vlc_instance.media_player_new()
+                if win.IS_WIN:
+                    self._vlc_player.set_hwnd(hwnd)
+                else:
+                    self._vlc_player.set_xwindow(hwnd)
+            media = self._vlc_instance.media_new(str(path))
+            self._vlc_player.set_media(media)
+            self._vlc_player.audio_set_volume(self.vol.value())
+            self._vlc_player.play()
+            self._active_engine = "vlc_lib"
+            self.btn_play.setText("Pause")
+            self._uni_poll.start()
+            L.info(f"universal player: playing {path.name} via embedded libvlc (python-vlc)")
+            return True
+        except Exception as e:
+            L.trace(f"python-vlc not used: {e}")
+
+        # 3. Try local mpv.exe embedded via --wid=<hwnd> + JSON IPC server
+        mpv_bin = _find_player_binary(("mpv",))
+        if mpv_bin:
+            try:
+                if self._ext_proc and self._ext_proc.poll() is None:
+                    self._ext_proc.terminate()
+                ipc = (rf"\\.\pipe\pyir_mpv_{os.getpid()}" if os.name == "nt"
+                       else f"/tmp/pyir_mpv_{os.getpid()}.sock")
+                self._mpv_ipc_path = ipc
+                self._ext_proc = subprocess.Popen(
+                    [mpv_bin, f"--wid={hwnd}", "--keep-open=yes", "--osc=yes",
+                     f"--volume={self.vol.value()}", "--hwdec=auto",
+                     f"--input-ipc-server={ipc}", str(path)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    **core.NOWIN
+                )
+                self._active_engine = "mpv_exe"
+                self.btn_play.setText("Pause")
+                self._uni_poll.start()
+                L.info(f"universal player: playing {path.name} via HWND-embedded mpv binary ({mpv_bin})")
+                return True
+            except Exception as e:
+                L.trace(f"mpv binary failed: {e}")
+
+        # 4. Try local vlc.exe embedded via --drawable-hwnd=<hwnd>
+        vlc_bin = _find_player_binary(("vlc",))
+        if vlc_bin and win.IS_WIN:
+            try:
+                if self._ext_proc and self._ext_proc.poll() is None:
+                    self._ext_proc.terminate()
+                self._ext_proc = subprocess.Popen(
+                    [vlc_bin, "-I", "dummy", "--no-video-title-show", f"--drawable-hwnd={hwnd}",
+                     "--play-and-pause", str(path)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    **core.NOWIN
+                )
+                self._active_engine = "vlc_exe"
+                self.btn_play.setText("Pause")
+                self._uni_poll.start()
+                L.info(f"universal player: playing {path.name} via HWND-embedded VLC binary ({vlc_bin})")
+                return True
+            except Exception as e:
+                L.trace(f"vlc binary failed: {e}")
+
+        return False
 
     def _clip_needs_preview_for_qt(self, path: Path) -> bool:
         """

@@ -47,9 +47,8 @@ from pyir_overlays import ClipToast, Dashboard
 from pyir_widgets import (C_ACCENT, C_BG, C_ERR, C_MUTED, C_OK, C_TEXT, C_WARN, STYLE, CodecCombo, CommandEditor,
                           DownloadDialog, EditableParamCombo, FFmpegSetupDialog, HelpPanel, HotkeyEdit,
                           LogLevelExportPopup, LogViewFilterPopup, PathEdit, ProcessListEditor,
-                          ProfileManagerWidget, ReflowWidget, ResponsiveScroll, SettingsForm, _ParamPopupList,
-                          group, guard_wheel, hbox_row, kb_to_qt, label_for, make_icon, make_tray_icon,
-                          app_icon, note_label, open_path, shrinkable)
+                          ProfileManagerWidget, ResponsiveScroll, SettingsForm, group, guard_wheel, kb_to_qt,
+                          label_for, make_icon, make_tray_icon, app_icon, note_label, open_path, shrinkable)
 
 L = hub.logger("gui")
 
@@ -70,13 +69,16 @@ class MediaTab(QWidget):
 
         g_cap, f_cap = group("Screen capture")
         cw = form.make("capture")
+        row_c = QHBoxLayout()
+        row_c.addWidget(cw, 1)
         self.btn_cap_help = QToolButton()
         self.btn_cap_help.setObjectName("help")
         self.btn_cap_help.setText("?")
         self.btn_cap_help.setToolTip("Show the capture engine reference: ddagrab, gfxcapture, gdigrab and the test "
                                      "pattern with explanations, parameters and examples")
         self.btn_cap_help.clicked.connect(lambda: self.help_requested.emit("capture"))
-        f_cap.addRow(label_for("capture") + ":", hbox_row(cw, self.btn_cap_help, stretch_first=True))
+        row_c.addWidget(self.btn_cap_help)
+        f_cap.addRow(label_for("capture") + ":", row_c)
         for k in ("capture_window", "monitor", "region", "draw_mouse", "fps", "resolution"):
             form.row(f_cap, k)
         self.cap_note = note_label("", "infobox")
@@ -489,7 +491,10 @@ class SystemTab(QWidget):
         b.clicked.connect(self.ffmpeg_setup_requested)
         bu = QPushButton("Check for a newer FFmpeg…")
         bu.clicked.connect(self.ffmpeg_update_requested)
-        f3.addRow(hbox_row(b, bu, stretch_first=False))
+        row_b = QHBoxLayout()
+        row_b.addWidget(b)
+        row_b.addWidget(bu)
+        f3.addRow(row_b)
         form.row(f3, "ffmpeg_channel")
         form.row(f3, "ffmpeg_package")
         self.pkg_note = note_label("", "infobox")
@@ -516,7 +521,10 @@ class SystemTab(QWidget):
                       self._set_device, self.dev_combo.currentIndexChanged)
         self.btn_scan = QPushButton("Rescan")
         self.btn_scan.clicked.connect(self.scan_devices)
-        f4.addRow("Output device:", hbox_row(self.dev_combo, self.btn_scan, stretch_first=True))
+        row = QHBoxLayout()
+        row.addWidget(self.dev_combo, 1)
+        row.addWidget(self.btn_scan)
+        f4.addRow("Output device:", row)
         self.dev_info = note_label("")
         f4.addRow(self.dev_info)
         form.row(f4, "follow_default_audio")
@@ -541,11 +549,14 @@ class SystemTab(QWidget):
             form.row(f5, k)
         self.screens_info = note_label("")
         f5.addRow(self.screens_info)
+        row_p = QHBoxLayout()
         bt = QPushButton("Preview clip pop-up")
         bt.clicked.connect(self.preview_toast)
         bt2 = QPushButton("Preview on / off pop-up")
         bt2.clicked.connect(self.preview_status)
-        f5.addRow(hbox_row(bt, bt2, stretch_first=False))
+        row_p.addWidget(bt)
+        row_p.addWidget(bt2)
+        f5.addRow(row_p)
 
         g6, f6 = group("Dashboard overlay (Universal Video Player)")
         for k in ("dashboard_monitor", "dashboard_opacity", "dashboard_bg_color", "dashboard_accent_color",
@@ -649,10 +660,13 @@ class SystemTab(QWidget):
             form.row(f10, k)
         self.log_status = note_label("")
         f10.addRow(self.log_status)
+        row2 = QHBoxLayout()
         bv, bo = QPushButton("Verify log integrity"), QPushButton("Open tool folder")
         bv.clicked.connect(self.verify_requested)
         bo.clicked.connect(lambda: open_path(core.APP_DIR))
-        f10.addRow(hbox_row(bv, bo, stretch_first=False))
+        row2.addWidget(bv)
+        row2.addWidget(bo)
+        f10.addRow(row2)
         f10.addRow("Config file:", self._path_label(core.CONFIG_PATH))
         f10.addRow("Log file:", self._path_label(core.LOG_PATH))
 
@@ -1054,7 +1068,6 @@ class MainWindow(QMainWindow):
         b.dash_key.connect(lambda k: self.dashboard.nav(k))
         b.toast_ready.connect(self._show_toast)
         b.selftest_done.connect(self._show_selftest)
-        b.ffmpeg_status.connect(self._on_ffmpeg_status)
 
         self.engine = core.Engine(cfg)
         self.focus = win.FocusTracker()
@@ -1203,15 +1216,9 @@ class MainWindow(QMainWindow):
     def _tab_changed(self, i: int) -> None:
         """The audio-device list is only looked up when the System Settings tab is first opened (it starts a
         helper process, which is wasted work at program start)."""
-        if _ParamPopupList._active_popup is not None:
-            _ParamPopupList._active_popup.hide()
         if i == 1 and not self._devices_scanned:
             self._devices_scanned = True
             self.system.scan_devices()
-        w = self.tabs.widget(i)
-        if w is not None:
-            for rw in w.findChildren(ReflowWidget):
-                QTimer.singleShot(0, rw.refresh_geometries)
 
     def _start_background(self) -> None:
         rs.apply_self(self.cfg)
@@ -1409,8 +1416,7 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
-        if hasattr(self, "hdr_grid"):
-            self._layout_header(self.width() < 780)
+        self._layout_header(self.width() < 780)
 
     def load_forms(self, cfg: dict[str, Any]) -> None:
         self.media._last_cfg = None                    # loading values is not a GUI edit: do not patch commands
@@ -2254,6 +2260,7 @@ def main() -> int:
         return 1
     win_ = MainWindow(cfg, notes)
     L.info(f"startup: window built {(time.perf_counter() - _T0) * 1000:.0f} ms after launch")
+    win_.bridge.ffmpeg_status.connect(win_._on_ffmpeg_status)
     if cfg["start_minimized"] and QSystemTrayIcon.isSystemTrayAvailable():
         L.info("starting hidden in the tray")
     else:
