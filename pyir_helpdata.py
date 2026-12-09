@@ -111,3 +111,93 @@ GENERAL_NOTES = (
     "MPEG-4 video and AAC, MP3, MP2, AC-3, E-AC-3, Opus or PCM audio. Other codecs (VP9, AV1, ProRes, FFV1, "
     "FLAC, Vorbis ...) can be typed in, but will most likely fail to record."
 )
+
+
+# ---------------------------------------------------------------------------------------------
+# segment containers (the muxer that writes the rolling buffer files)
+# ---------------------------------------------------------------------------------------------
+SEGMENT_NOTES: dict[str, tuple[str, str, str, str, str]] = {
+    "mpegts": ("MPEG Transport Stream (.ts)", "Broadcast container made of small self-contained packets.",
+               "The default for the rolling buffer.",
+               "Survives being cut at any moment (an unfinished segment is still readable), segments can be "
+               "glued together byte for byte, so saving a clip is instant. Carries H.264 / HEVC / MPEG-2 / "
+               "MPEG-4 video and AAC / MP3 / AC-3 / Opus audio. Plain PCM is not allowed: the recorder uses "
+               "s302m (48 kHz) instead. No AV1 / VP9.",
+               "-f segment -segment_format mpegts  ->  seg_000.ts"),
+    "matroska": ("Matroska (.mkv)", "Flexible open container.", "Codecs MPEG-TS cannot carry (AV1, VP9, FLAC, PCM).",
+                 "Segments are joined with the concat demuxer (slightly slower save). The newest segment is "
+                 "ignored while it is being written.", "-segment_format matroska  ->  seg_000.mkv"),
+    "mp4": ("MP4 (.mp4)", "The usual video container.", "Maximum compatibility of the segments themselves.",
+            "Each segment is finalised when it closes; the one being written is unreadable, so the newest "
+            "5 seconds are skipped when saving. Concat demuxer join.", "-segment_format mp4  ->  seg_000.mp4"),
+    "mov": ("QuickTime MOV (.mov)", "MP4's older sibling.", "ProRes and other QuickTime codecs.",
+            "Same behaviour as MP4.", "-segment_format mov"),
+    "nut": ("NUT (.nut)", "FFmpeg's own simple container.", "Experiments, almost any codec.",
+            "Few players read it; fine for a buffer that is remuxed on save. Concat demuxer join.",
+            "-segment_format nut"),
+    "mpeg": ("MPEG Program Stream (.mpg)", "DVD-style container.", "MPEG-2 / MPEG-1 material.",
+             "Can be joined byte for byte. Supports few modern codecs.", "-segment_format mpeg"),
+    "flv": ("Flash Video (.flv)", "Streaming container (RTMP).", "Compatibility with streaming tools.",
+            "H.264 + AAC only in practice. Concat demuxer join.", "-segment_format flv"),
+    "avi": ("AVI (.avi)", "Very old container.", "Legacy players.", "Poor with B-frames and modern audio.",
+            "-segment_format avi"),
+    "webm": ("WebM (.webm)", "Matroska subset for the web.", "VP8 / VP9 / AV1 with Opus / Vorbis.",
+             "Does not accept H.264 or AAC.", "-segment_format webm"),
+    "ogg": ("Ogg (.ogg)", "Open audio-centric container.", "Audio only experiments.", "No H.264.",
+            "-segment_format ogg"),
+    "asf": ("ASF / WMV (.wmv)", "Windows Media container.", "Legacy Windows Media.", "Few codecs.",
+            "-segment_format asf"),
+}
+SEGMENT_PARAMS: list[tuple[str, str, str, str, str]] = [
+    ("Segment container", "-segment_format", "File format of every buffer file.", "mpegts, matroska, mp4",
+     "Use the Test button: it records 1.5 s with your video and audio codec and reads it back with ffprobe."),
+    ("Segment length", "-segment_time", "Seconds per file (fixed at 5 by the tool).", "5",
+     "Keyframes are forced on the same grid so every file starts cleanly."),
+    ("Ring buffer size", "-segment_wrap", "Number of files before the oldest is overwritten.",
+     "buffer length / 5 + 2", "300 s buffer -> 62 files."),
+    ("First file number", "-segment_start_number", "Where numbering continues after a capture restart.", "0 ...",
+     "Written by the tool: a restart keeps the buffer."),
+    ("Timeline offset", "-output_ts_offset", "Shifts timestamps so a restarted capture continues the old timeline.",
+     "0.000 ...", "Always present; 0.000 on a fresh start."),
+    ("Experimental codecs", "-strict -2", "Allows encoders FFmpeg marks experimental (s302m, native opus).", "-2",
+     "Added automatically in front of the output when the audio codec needs it."),
+]
+
+# ---------------------------------------------------------------------------------------------
+# capture engines
+# ---------------------------------------------------------------------------------------------
+CAPTURE_NOTES: dict[str, tuple[str, str, str, str, str]] = {
+    "ddagrab": ("Desktop Duplication (ddagrab)", "FFmpeg source filter built on the DXGI Desktop Duplication API; "
+                "frames stay on the GPU as D3D11 textures.",
+                "Default choice: lowest CPU use, up to 240 fps, works with NVENC / AMF / QSV.",
+                "Captures one whole monitor. Windowed, borderless and (on your tests) exclusive-fullscreen games "
+                "were captured. Needs the 'hwdownload' step before CPU filters, which the tool adds. Loses the "
+                "picture when the display mode changes (DXGI_ERROR_ACCESS_LOST): the recorder restarts the "
+                "capture and keeps the buffer. Cannot capture protected (DRM) content, which shows black.",
+                "-f lavfi -i ddagrab=output_idx=0:framerate=60:draw_mouse=1"),
+    "gfxcapture": ("Windows Graphics Capture (gfxcapture)", "FFmpeg source filter for the Windows.Graphics.Capture "
+                   "API (Windows 10 1903+). Needs FFmpeg 8.1 or newer.",
+                   "Capturing ONE program instead of the whole screen.",
+                   "capture_window=cs2.exe records just that program, even when covered by other windows. Shows a "
+                   "yellow capture border on older Windows 10 builds. Slightly higher latency than ddagrab. "
+                   "Whole-monitor mode works too.",
+                   "-f lavfi -i gfxcapture=window_exe=cs2.exe:max_framerate=60:capture_cursor=1"),
+    "gdigrab": ("GDI screen grab (gdigrab)", "Old polling capture through GDI, frames in system memory.",
+                "Fallback for very old systems or odd setups; supports a custom region.",
+                "Uses much more CPU, rarely reaches 60 fps at high resolutions, cannot see hardware-accelerated "
+                "overlays reliably. Region syntax: x,y,WxH.",
+                "-f gdigrab -framerate 60 -draw_mouse 1 -i desktop"),
+    "testpattern": ("Test pattern (testsrc2)", "A synthetic moving picture, no screen is read.",
+                    "Checking the encoder, audio and buffer without any capture problem.",
+                    "Use it to tell capture problems from encoder problems.",
+                    "-re -f lavfi -i testsrc2=size=1280x720:rate=60"),
+}
+CAPTURE_PARAMS: list[tuple[str, str, str, str, str]] = [
+    ("Monitor", "output_idx= / monitor_idx=", "Which screen is captured.", "0 = primary", "Multi-monitor PCs: 1, 2 ..."),
+    ("Frame rate", "framerate= / max_framerate=", "Capture rate.", "30, 60, 120", "Match the encoder -r value."),
+    ("Mouse cursor", "draw_mouse= / capture_cursor=", "Draw the pointer into the picture.", "0 / 1", ""),
+    ("Program", "window_exe=", "gfxcapture only: record one program.", "cs2.exe", "Leave empty for the monitor."),
+    ("Region", "-offset_x -offset_y -video_size", "gdigrab only: capture area.", "0,0,1920x1080", ""),
+    ("Capture recovery", "(tool setting)", "Restart the capture when frames stop arriving.", "on",
+     "Needed when a game changes the display mode."),
+]

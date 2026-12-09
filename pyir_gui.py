@@ -1,7 +1,7 @@
 """
 Instant Replay - GUI (PySide6)  v3
 
-    pip install PySide6 keyboard pyaudiowpatch psutil
+    pip install PySide6 pyaudiowpatch psutil
     python pyir_gui.py            (pythonw pyir_gui.py runs it without a console window)
 
 Files in the tool directory:
@@ -13,6 +13,7 @@ Created at run time: pyir_config.json, pyir.log (+ rotated logs), essentials/, t
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 import subprocess
@@ -30,23 +31,19 @@ from typing import Any
 from PySide6.QtCore import QLockFile, QObject, Qt, QTimer, Signal, Slot, QtMsgType, qInstallMessageHandler
 from PySide6.QtGui import (QAction, QColor, QFont, QFontDatabase, QKeySequence, QPalette, QPixmap, QTextCharFormat,
                            QTextCursor)
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QToolButton, QLabel,
                                QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
-
-try:
-    import keyboard
-except Exception:
-    keyboard = None
 
 import pyir_core as core
 import pyir_ffmpeg as ff
 import pyir_win as win
+from pyir_hotkeys import HotkeyManager
 from pyir_log import describe_report, hub
 from pyir_overlays import ClipToast, Dashboard
 from pyir_widgets import (C_ACCENT, C_BG, C_ERR, C_MUTED, C_OK, C_TEXT, C_WARN, STYLE, CodecCombo, CommandEditor,
                           DownloadDialog, FFmpegSetupDialog, HelpPanel, HotkeyEdit, PathEdit, ProcessListEditor,
-                          ResponsiveScroll, SettingsForm, group, guard_wheel, kb_to_qt, label_for, make_icon,
+                          ResponsiveScroll, SettingsForm, group, guard_wheel, kb_to_qt, label_for, make_icon, make_tray_icon, app_icon,
                           note_label, open_path, shrinkable)
 
 L = hub.logger("gui")
@@ -56,15 +53,28 @@ L = hub.logger("gui")
 class MediaTab(QWidget):
     selftest_requested = Signal()
     help_requested = Signal(str)
+    test_requested = Signal(str)
 
     def __init__(self, form: SettingsForm, get_all) -> None:
         super().__init__()
         self.form, self.get_all = form, get_all
+        self._last_cfg: dict | None = None
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
 
         g_cap, f_cap = group("Screen capture")
-        for k in ("capture", "capture_window", "monitor", "region", "draw_mouse", "fps", "resolution"):
+        cw = form.make("capture")
+        row_c = QHBoxLayout()
+        row_c.addWidget(cw, 1)
+        self.btn_cap_help = QToolButton()
+        self.btn_cap_help.setObjectName("help")
+        self.btn_cap_help.setText("?")
+        self.btn_cap_help.setToolTip("Show the capture engine reference: ddagrab, gfxcapture, gdigrab and the test "
+                                     "pattern with explanations, parameters and examples")
+        self.btn_cap_help.clicked.connect(lambda: self.help_requested.emit("capture"))
+        row_c.addWidget(self.btn_cap_help)
+        f_cap.addRow(label_for("capture") + ":", row_c)
+        for k in ("capture_window", "monitor", "region", "draw_mouse", "fps", "resolution"):
             form.row(f_cap, k)
         self.cap_note = note_label("", "infobox")
         f_cap.addRow(self.cap_note)
@@ -90,6 +100,16 @@ class MediaTab(QWidget):
         for k in ("rate_control", "video_bitrate", "max_bitrate", "quality", "preset", "tune", "profile",
                   "zero_copy", "extra_video_args"):
             form.row(f_vid, k)
+        self.cc_seg = CodecCombo("segment")
+        form.register("segment_format", self.cc_seg, self.cc_seg.value, self.cc_seg.set_value, self.cc_seg.changed)
+        self.cc_seg.help_requested.connect(lambda: self.help_requested.emit("segment"))
+        f_vid.addRow(label_for("segment_format") + ":", self.cc_seg)
+        self.btn_test_all = QPushButton("Test video + audio + segment codecs together")
+        self.btn_test_all.setToolTip("Runs the three tests one after the other and shows one report")
+        self.btn_test_all.clicked.connect(lambda: self.test_requested.emit("all"))
+        f_vid.addRow(self.btn_test_all)
+        self.cc_video.test_requested.connect(lambda: self.test_requested.emit("video"))
+        self.cc_seg.test_requested.connect(lambda: self.test_requested.emit("segment"))
 
         g_aud, f_aud = group("Audio encoding")
         self.audio_group = g_aud
@@ -97,6 +117,7 @@ class MediaTab(QWidget):
         form.register("audio_codec", self.cc_audio, self.cc_audio.value, self.cc_audio.set_value,
                       self.cc_audio.changed)
         self.cc_audio.help_requested.connect(lambda: self.help_requested.emit("audio"))
+        self.cc_audio.test_requested.connect(lambda: self.test_requested.emit("audio"))
         f_aud.addRow(label_for("audio_codec") + ":", self.cc_audio)
         for k in ("audio_bitrate", "audio_sample_rate", "audio_channels", "audio_gain_db", "audio_offset_ms",
                   "extra_audio_args"):
@@ -109,7 +130,7 @@ class MediaTab(QWidget):
         f_aud.addRow(self.audio_warn)
 
         g_out, f_out = group("Buffer and clip output")
-        for k in ("buffer_seconds", "save_seconds", "container", "filename_template", "tag_focused_window",
+        for k in ("buffer_seconds", "save_seconds", "container", "filename_template", "filename_include_window",
                   "embed_metadata", "clip_retention_count", "clip_retention_gb", "notify_sound"):
             form.row(f_out, k)
         f_out.addRow(note_label("File name tokens: {process} (program that had the focus when you saved), "
@@ -146,6 +167,43 @@ class MediaTab(QWidget):
     def set_catalog(self, cat: dict) -> None:
         self.cc_video.set_catalog(cat.get("video", []))
         self.cc_audio.set_catalog(cat.get("audio", []))
+        self.cc_seg.set_catalog(cat.get("segment", []))
+
+    def show_test_results(self, results: dict) -> None:
+        combos = {"video": self.cc_video, "audio": self.cc_audio, "segment": self.cc_seg}
+        for kind, r in results.items():
+            cc = combos[kind]
+            text = ("– " if r.get("skipped") else "✔ " if r["ok"] else "✖ ") + r["summary"] + ("\n" + "\n".join(r["lines"]) if r["lines"] else "")
+            cc.show_result(r["ok"], text)
+            cc.note.setToolTip((r.get("command") or "") + ("\n\n" + r["stderr"] if r.get("stderr") else ""))
+            cc.btn_test.setEnabled(True)
+        self.btn_test_all.setEnabled(True)
+
+    def testing(self, kinds: list[str]) -> None:
+        combos = {"video": self.cc_video, "audio": self.cc_audio, "segment": self.cc_seg}
+        for k in kinds:
+            combos[k].btn_test.setEnabled(False)
+            combos[k].show_result(True, "Testing …")
+        self.btn_test_all.setEnabled(False)
+
+    def _sync_overrides(self, old: dict, new: dict) -> int:
+        """The GUI always wins: carry a GUI change into a hand-edited command. Returns how many commands changed."""
+        n = 0
+        for ed, tmpl in ((self.ed_rec, core.record_template), (self.ed_save, core.save_template)):
+            ov = ed.override()
+            if not ov:
+                continue
+            try:
+                a, b = ff.split_cmdline(tmpl(old)), ff.split_cmdline(tmpl(new))
+            except Exception:
+                return -1                                  # values are not valid right now: try again later
+            if a == b:
+                continue
+            text = ff.join_cmdline(ff.patch_tokens(ff.split_cmdline(ov), a, b))
+            if text != ov:
+                ed.replace_override(text, "GUI settings changed - the matching values in this custom command were updated")
+                n += 1
+        return n
 
     def set_capture_note(self, text: str) -> None:
         self.cap_note.setText(text)
@@ -153,6 +211,14 @@ class MediaTab(QWidget):
     def refresh(self) -> None:
         f = self.form
         cfg = self.get_all()
+        if self._last_cfg is not None:
+            r = self._sync_overrides(self._last_cfg, cfg)
+            if r > 0:
+                cfg = self.get_all()
+            if r >= 0:
+                self._last_cfg = dict(cfg)
+        else:
+            self._last_cfg = dict(cfg)
         rc, cap, enc = cfg["rate_control"], cfg["capture"], cfg["video_encoder"]
         f.w["video_bitrate"].setEnabled(rc in ("cbr", "vbr"))
         f.w["max_bitrate"].setEnabled(rc == "vbr")
@@ -182,6 +248,7 @@ class SystemTab(QWidget):
     ffmpeg_update_requested = Signal()
     verify_requested = Signal()
     preview_toast = Signal()
+    preview_status = Signal()
     preview_dash = Signal()
 
     def __init__(self, form: SettingsForm, get_cfg) -> None:
@@ -192,11 +259,11 @@ class SystemTab(QWidget):
 
         g1, f1 = group("Behaviour")
         for k in ("record_on_launch", "close_to_tray", "start_minimized", "start_with_windows",
-                  "tray_notifications"):
+                  "tray_notifications", "tray_animation", "tray_anim_period_ms"):
             form.row(f1, k)
 
         g2, f2 = group("Hotkeys")
-        for key in ("hotkey", "dashboard_hotkey"):
+        for key in ("hotkey", "toggle_hotkey", "dashboard_hotkey"):
             he = HotkeyEdit()
             form.register(key, he, he.value, he.set_value, he.changed)
             f2.addRow(label_for(key) + ":", he)
@@ -251,17 +318,25 @@ class SystemTab(QWidget):
                                  self.dshow_combo.blockSignals(False)), self.dshow_combo.editTextChanged)
         f4.addRow("DirectShow device:", self.dshow_combo)
 
-        g5, f5 = group("Clip-recorded overlay (\"Clipped\")")
+        g5, f5 = group("Pop-up control (clip saved + recording on / off)")
+        f5.addRow(note_label("Position, size, colours and animation below apply to EVERY pop-up. The dashboard has "
+                             "its own animation in the next group.", "infobox"))
         for k in ("notifier_enabled", "notifier_thumbnail", "notifier_show_process", "notifier_position",
                   "notifier_x", "notifier_y", "notifier_margin", "notifier_monitor", "notifier_duration",
                   "notifier_opacity", "notifier_scale", "notifier_corner_radius", "notifier_accent",
-                  "notifier_animation", "notifier_fade_in_ms", "notifier_fade_out_ms", "notifier_click_action"):
+                  "notifier_animation", "notifier_roll_edge", "notifier_fade_in_ms", "notifier_fade_out_ms",
+                  "notifier_click_action", "toggle_popup", "toggle_popup_duration"):
             form.row(f5, k)
         self.screens_info = note_label("")
         f5.addRow(self.screens_info)
-        bt = QPushButton("Preview overlay")
+        row_p = QHBoxLayout()
+        bt = QPushButton("Preview clip pop-up")
         bt.clicked.connect(self.preview_toast)
-        f5.addRow(bt)
+        bt2 = QPushButton("Preview on / off pop-up")
+        bt2.clicked.connect(self.preview_status)
+        row_p.addWidget(bt)
+        row_p.addWidget(bt2)
+        f5.addRow(row_p)
 
         g6, f6 = group("Dashboard overlay")
         for k in ("dashboard_monitor", "dashboard_opacity", "dashboard_bg_color", "dashboard_fade_in_ms",
@@ -323,7 +398,7 @@ class SystemTab(QWidget):
         outer.setContentsMargins(6, 6, 6, 6)
         self.scroll = ResponsiveScroll([g1, g2, g3, g4, g5, g6, g7, g8, g9, g10], 520)
         outer.addWidget(self.scroll)
-        for k in ("audio_source", "follow_default_audio", "notifier_position", "ffmpeg_source"):
+        for k in ("audio_source", "follow_default_audio", "notifier_position", "ffmpeg_source", "notifier_animation"):
             w = form.w[k]
             (w.currentIndexChanged if hasattr(w, "currentIndexChanged") else w.toggled).connect(self._update_enabled)
         self.dev_combo.currentIndexChanged.connect(self._update_enabled)
@@ -357,6 +432,8 @@ class SystemTab(QWidget):
         f.w["notifier_margin"].setEnabled(not custom)
         f.w["notifier_monitor"].setEnabled(not custom)
         f.w["ffmpeg_dir"].setEnabled(f.value("ffmpeg_source") == "custom")
+        f.w["notifier_roll_edge"].setEnabled(f.value("notifier_animation") == "roll")
+        f.w["tray_anim_period_ms"].setEnabled(f.value("tray_animation") != "off")
 
     def _set_device(self, name: str) -> None:
         self.dev_combo.blockSignals(True)
@@ -565,6 +642,8 @@ class Bridge(QObject):
     proc_changed = Signal(bool, str)
     hotkey_save = Signal(object)
     hotkey_dash = Signal()
+    hotkey_toggle = Signal()
+    codec_test_done = Signal(object)
     dash_key = Signal(str)
     toast_ready = Signal(str, str, float)
     selftest_done = Signal(object)
@@ -586,7 +665,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{core.APP_NAME} {core.APP_VERSION}")
         self.resize(1280, 820)
         self.setMinimumSize(620, 520)
-        self.setWindowIcon(make_icon(C_ERR))
+        self.setWindowIcon(app_icon())
         self._quitting = False
         self._tray_hint_shown = False
         self._dirty = False
@@ -595,7 +674,6 @@ class MainWindow(QMainWindow):
         self.proc_active = False
         self._grace_active = False
         self._auto_ready = False
-        self._hk_handles: list = []
         self._dash_handles: list = []
         self._last_stats: dict = {}
         self._ctl_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="engine-ctl")
@@ -609,6 +687,8 @@ class MainWindow(QMainWindow):
         b.proc_changed.connect(self._on_proc_changed)
         b.hotkey_save.connect(self.save_clip_now)
         b.hotkey_dash.connect(self.toggle_dashboard)
+        b.hotkey_toggle.connect(self.toggle_enabled)
+        b.codec_test_done.connect(self._on_codec_tests)
         b.dash_key.connect(lambda k: self.dashboard.nav(k))
         b.toast_ready.connect(self._show_toast)
         b.selftest_done.connect(self._show_selftest)
@@ -616,6 +696,7 @@ class MainWindow(QMainWindow):
         self.engine = core.Engine(cfg)
         self.focus = win.FocusTracker()
         self.focus.start()
+        self.hotkeys = HotkeyManager()
         self.engine.focus_provider = self.focus.snapshot
         self.engine.on_state = lambda s, m: b.engine_state.emit(s, m)
         self.engine.on_clip = lambda p, secs: b.engine_clip.emit(str(p), float(secs))
@@ -625,6 +706,7 @@ class MainWindow(QMainWindow):
                                            lambda a, n: b.proc_changed.emit(a, n))
         self.toast = ClipToast()
         self.toast.activated.connect(self._toast_clicked)
+        self.status_toast = ClipToast()
         self.dashboard = Dashboard(lambda: self.cfg, lambda: self.engine.clip_dir)
         self.dashboard.opened.connect(self._dash_opened)
         self.dashboard.closed.connect(self._dash_closed)
@@ -678,12 +760,14 @@ class MainWindow(QMainWindow):
         self.system_form.changed.connect(self._form_changed)
         self.system_form.changed.connect(self.media.refresh)
         self.media.selftest_requested.connect(self.run_selftest)
+        self.media.test_requested.connect(self.run_codec_test)
         self.media.help_requested.connect(lambda k: self.help.toggle(k))
         self.system.ffmpeg_setup_requested.connect(lambda: self.ensure_ffmpeg(force=True))
         self.system.ffmpeg_update_requested.connect(lambda: self.check_ffmpeg_update(True))
         self.bridge.ffmpeg_update.connect(self._on_ffmpeg_update)
         self.system.verify_requested.connect(self.verify_logs)
         self.system.preview_toast.connect(self.preview_toast)
+        self.system.preview_status.connect(self.preview_status)
         self.system.preview_dash.connect(self.dashboard.open_dashboard)
         self.logs.verify_requested.connect(self.verify_logs)
         self.logs.diagnostics_requested.connect(self.diagnostics)
@@ -746,7 +830,7 @@ class MainWindow(QMainWindow):
         try:
             if not self.cfg.get("_ffmpeg_ok"):
                 return
-            cat = ff.list_encoders(self.cfg["ffmpeg_path"])
+            cat = {**ff.list_encoders(self.cfg["ffmpeg_path"]), "segment": ff.list_muxers(self.cfg["ffmpeg_path"])}
             has_gfx = ff.has_filter(self.cfg["ffmpeg_path"], "gfxcapture")
             ver = ff.version(self.cfg["ffmpeg_path"])
             L.info(f"FFmpeg {ver}: {len(cat['video'])} video and {len(cat['audio'])} audio encoders; "
@@ -931,6 +1015,7 @@ class MainWindow(QMainWindow):
         self._layout_header(self.width() < 780)
 
     def load_forms(self, cfg: dict[str, Any]) -> None:
+        self.media._last_cfg = None                    # loading values is not a GUI edit: do not patch commands
         self.media_form.load(cfg)
         self.system_form.load(cfg)
         self.system._update_enabled()
@@ -963,7 +1048,13 @@ class MainWindow(QMainWindow):
         self.btn_revert.setEnabled(self._dirty)
 
     def _use_codec(self, kind: str, name: str) -> None:
-        (self.media.cc_video if kind == "video" else self.media.cc_audio).set_value(name)
+        if kind == "capture":
+            w = self.media_form.w["capture"]
+            idx = w.findData(name)
+            if idx >= 0:
+                w.setCurrentIndex(idx)
+            return
+        {"video": self.media.cc_video, "audio": self.media.cc_audio, "segment": self.media.cc_seg}[kind].set_value(name)
         self.media_form.changed.emit()
 
     def save_settings(self) -> bool:
@@ -1000,8 +1091,14 @@ class MainWindow(QMainWindow):
         self.cfg = new
         self.engine.set_config(new)
         self._dirty = False
-        if any(k in changed for k in ("hotkey", "dashboard_hotkey")):
-            self.register_hotkeys()
+        if any(k in changed for k in ("hotkey", "dashboard_hotkey", "toggle_hotkey")):
+            problems = self.register_hotkeys()
+            if problems:
+                QMessageBox.warning(self, "Hotkey problem", "These hotkeys could not be registered:\n\n• "
+                                    + "\n• ".join(problems) + "\n\nChoose another combination.")
+        if any(k in changed for k in ("tray_animation", "tray_anim_period_ms")):
+            self._tray_icons.clear()
+            self._update_tray_anim()
         if "start_with_windows" in changed:
             ok = win.start_with_windows(new["start_with_windows"], win.autostart_command())
             L.info(f"start with Windows {'enabled' if new['start_with_windows'] else 'disabled'}"
@@ -1066,6 +1163,41 @@ class MainWindow(QMainWindow):
         self.enabled = not self.enabled
         L.info(f"Instant Replay turned {'ON' if self.enabled else 'OFF'} by the user")
         self.reconcile()
+        self._toggle_popup(self.enabled)
+
+    def _toggle_popup(self, on: bool, preview: bool = False) -> None:
+        """Pop-up 'Recording ON / OFF' (same look and animation as every other pop-up)."""
+        if not self.cfg["toggle_popup"] and not preview:
+            return
+        mode = "show" if preview else self._overlay_allowed()
+        if mode != "show":
+            L.info(f"on/off pop-up suppressed: exclusive fullscreen detected, mode '{mode}'")
+            if mode == "sound":
+                try:
+                    import winsound
+                    winsound.Beep(1300 if on else 650, 130)
+                except Exception:
+                    pass
+            return
+        hk = kb_to_qt(self.cfg["toggle_hotkey"])
+        if on:
+            waiting = self.cfg["auto_mode"] and not (self.proc_active and self._auto_ready)
+            title, color = ("◐  Armed" if waiting else "●  Recording ON"), C_OK
+            text = ("Waiting for a listed program to start" if waiting
+                    else f"Keeping the last {self.cfg['buffer_seconds']} s")
+        else:
+            title, color, text = "■  Recording OFF", C_WARN, "The buffer is cleared"
+        self.status_toast.show_status(self.cfg, title, text, color, f"{hk} turns recording {'off' if on else 'on'}",
+                                      float(self.cfg["toggle_popup_duration"]))
+
+    def preview_status(self) -> None:
+        cfg = self.collect_all()
+        old, self.cfg = self.cfg, cfg
+        try:
+            self._toggle_popup(not getattr(self, "_prev_on", False), preview=True)
+        finally:
+            self.cfg = old
+        self._prev_on = not getattr(self, "_prev_on", False)
 
     def want_recording(self) -> bool:
         if not self.enabled:
@@ -1179,13 +1311,50 @@ class MainWindow(QMainWindow):
         self.btn_toggle.setText("Turn Off" if self.enabled else "Turn On")
         self.btn_save_clip.setEnabled(es in ("recording", "recovering"))
         if hasattr(self, "tray"):
-            self.tray.setIcon(make_icon({"recording": C_ERR, "waiting": C_WARN, "starting": C_ACCENT,
-                                         "recovering": C_WARN, "error": "#a83242", "off": "#7d8590"}[key]))
+            self._tray_color = {"recording": C_ERR, "waiting": C_WARN, "starting": C_ACCENT,
+                                "recovering": C_WARN, "error": "#a83242", "off": "#7d8590"}[key]
+            if not self._tray_anim_wanted():
+                self.tray.setIcon(make_icon(self._tray_color))
             self.tray.setToolTip(f"Instant Replay - {text.strip('● …')}")
             self.act_toggle.blockSignals(True)
             self.act_toggle.setChecked(self.enabled)
             self.act_toggle.blockSignals(False)
             self.act_save.setEnabled(es in ("recording", "recovering"))
+            self._update_tray_anim()
+
+    # ------------------------------------------------------------------ tray animation
+    def _tray_anim_wanted(self) -> bool:
+        return (self.cfg["tray_animation"] != "off" and self.engine.state in ("recording", "recovering")
+                and getattr(self, "_tray_ok", False))
+
+    def _update_tray_anim(self) -> None:
+        if not hasattr(self, "tray_anim"):
+            return
+        if self._tray_anim_wanted():
+            if not self.tray_anim.isActive():
+                self._tray_t0 = time.monotonic()
+                self.tray_anim.start()
+        elif self.tray_anim.isActive():
+            self.tray_anim.stop()
+            self.tray.setIcon(make_icon(getattr(self, "_tray_color", "#7d8590")))
+
+    def _tray_anim_tick(self) -> None:
+        mode, period = self.cfg["tray_animation"], max(0.4, self.cfg["tray_anim_period_ms"] / 1000.0)
+        t = ((time.monotonic() - self._tray_t0) % period) / period
+        pulse = 0.30 + 0.70 * (0.5 - 0.5 * math.cos(2 * math.pi * t))        # smooth fade in / out
+        if mode == "pulse":
+            alpha, halo = pulse, pulse
+        elif mode == "blink":
+            on = t < 0.5
+            alpha, halo = (1.0 if on else 0.10), (1.0 if on else 0.0)
+        else:                                                                  # pulse+blink: dot fades, glow blinks twice
+            alpha, halo = pulse, (1.0 if (t * 2) % 1 < 0.5 else 0.0)
+        color = self._tray_color
+        key = (color, round(alpha * 12), round(halo * 6))
+        ic = self._tray_icons.get(key)
+        if ic is None:
+            ic = self._tray_icons[key] = make_tray_icon(color, key[1] / 12, key[2] / 6)
+        self.tray.setIcon(ic)
 
     # ------------------------------------------------------------------ clips / overlays
     @Slot(str, float)
@@ -1274,55 +1443,87 @@ class MainWindow(QMainWindow):
 
     def _install_dash_keys(self) -> None:
         """While the dashboard is open over a game it cannot take the focus, so Esc / arrows / Enter / Space
-        are captured globally (and suppressed, so the game does not also react to them)."""
-        if keyboard is None:
-            L.warning("the 'keyboard' package is missing: the dashboard cannot be controlled with keys over a game")
-            return
+        are registered as system hotkeys (Windows keeps them away from the game) until it closes."""
         self._remove_dash_keys()
         for k in self.DASH_KEYS:
-            try:
-                self._dash_handles.append(keyboard.add_hotkey(k, lambda key=k: self.bridge.dash_key.emit(key),
-                                                              suppress=True))
-            except Exception as e:
-                L.error(f"could not capture key {k!r} for the dashboard: {e}")
+            name = "dash_" + k
+            err = self.hotkeys.set(name, k, lambda key=k: self.bridge.dash_key.emit(key))
+            if err:
+                L.error(f"could not capture key {k!r} for the dashboard: {err}")
+            else:
+                self._dash_handles.append(name)
         L.trace(f"dashboard key capture installed ({len(self._dash_handles)} keys)")
 
     def _remove_dash_keys(self) -> None:
-        if keyboard is None:
-            return
-        for h in self._dash_handles:
-            try:
-                keyboard.remove_hotkey(h)
-            except Exception:
-                pass
+        for name in self._dash_handles:
+            self.hotkeys.remove(name)
         if self._dash_handles:
             L.trace("dashboard key capture removed")
         self._dash_handles = []
 
     # ------------------------------------------------------------------ hotkeys
-    def register_hotkeys(self) -> None:
-        if keyboard is None:
-            L.error("the 'keyboard' package is not installed (pip install keyboard): hotkeys disabled")
-            return
-        for h in self._hk_handles:
-            try:
-                keyboard.remove_hotkey(h)
-            except Exception:
-                pass
-        self._hk_handles = []
+    def register_hotkeys(self) -> list[str]:
+        """Register save / on-off / dashboard hotkeys with Windows (RegisterHotKey: no keyboard hook, so the
+        Alt / Esc state of the system is never touched). Returns readable problems."""
+        problems: list[str] = []
+        if not self.hotkeys.start():
+            L.error("global hotkeys are not available on this system")
+            return ["global hotkeys are not available (Windows only)"]
         # the focused program is captured at the moment of the key press, not later
-        try:
-            self._hk_handles.append(keyboard.add_hotkey(
-                self.cfg["hotkey"], lambda: self.bridge.hotkey_save.emit(self.focus.snapshot())))
-            L.info(f"hotkey registered: {self.cfg['hotkey']} (save clip)")
-        except Exception as e:
-            L.error(f"could not register hotkey {self.cfg['hotkey']!r}: {e}")
-        try:
-            self._hk_handles.append(keyboard.add_hotkey(self.cfg["dashboard_hotkey"],
-                                                        lambda: self.bridge.hotkey_dash.emit()))
-            L.info(f"hotkey registered: {self.cfg['dashboard_hotkey']} (dashboard)")
-        except Exception as e:
-            L.error(f"could not register hotkey {self.cfg['dashboard_hotkey']!r}: {e}")
+        for name, key, cb, what in (
+                ("save", self.cfg["hotkey"], lambda: self.bridge.hotkey_save.emit(self.focus.snapshot()), "save clip"),
+                ("toggle", self.cfg["toggle_hotkey"], lambda: self.bridge.hotkey_toggle.emit(), "recording on / off"),
+                ("dashboard", self.cfg["dashboard_hotkey"], lambda: self.bridge.hotkey_dash.emit(), "dashboard")):
+            err = self.hotkeys.set(name, key, cb)
+            if err:
+                L.error(f"could not register hotkey {key!r} ({what}): {err}")
+                problems.append(f"{kb_to_qt(key)} ({what}): {err}")
+            else:
+                L.info(f"hotkey registered: {key} ({what})")
+        if problems:
+            self.tray_msg("Hotkey problem", "; ".join(problems))
+        return problems
+
+    # ------------------------------------------------------------------ codec / container tests
+    def run_codec_test(self, which: str) -> None:
+        cfg = self.collect_all()
+        if not cfg.get("_ffmpeg_ok"):
+            QMessageBox.warning(self, "Codec test", "FFmpeg is not available yet.")
+            return
+        kinds = ["video", "audio", "segment"] if which == "all" else [which]
+        self.media.testing(kinds)
+        L.info(f"codec test started: {', '.join(kinds)} (segment container {cfg['segment_format']})")
+
+        def work() -> None:
+            res: dict[str, Any] = {}
+            for k in kinds:
+                try:
+                    res[k] = core.codec_test(cfg, k)
+                except Exception as e:
+                    L.exception(f"codec test {k} crashed")
+                    res[k] = {"ok": False, "summary": f"the test could not run: {e}", "lines": [], "command": "",
+                              "stderr": ""}
+                L.info(f"codec test {k}: {'OK' if res[k]['ok'] else 'FAILED'} - {res[k]['summary']} | "
+                       + " | ".join(res[k]["lines"]))
+                if res[k].get("command"):
+                    L.trace(f"codec test {k} command: {res[k]['command']}")
+                if not res[k]["ok"] and res[k].get("stderr"):
+                    L.trace(f"codec test {k} FFmpeg output: {res[k]['stderr']}")
+            self.bridge.codec_test_done.emit((which, res))
+
+        self._io_pool.submit(work)
+
+    @Slot(object)
+    def _on_codec_tests(self, payload) -> None:
+        which, res = payload
+        self.media.show_test_results(res)
+        if which == "all":
+            text = "\n\n".join(f"{k.upper()}: " + ("SKIPPED" if r.get("skipped") else "OK" if r["ok"] else "FAILED") + "\n" + r["summary"]
+                                + ("\n" + "\n".join(r["lines"]) if r["lines"] else "") for k, r in res.items())
+            box = QMessageBox(QMessageBox.Icon.Information if all(r["ok"] for r in res.values())
+                              else QMessageBox.Icon.Warning, "Codec test", text, parent=self)
+            box.setDetailedText("\n\n".join(f"[{k}] {r.get('command', '')}\n{r.get('stderr', '')}" for k, r in res.items()))
+            box.exec()
 
     # ------------------------------------------------------------------ self-test, logs, diagnostics
     def run_selftest(self) -> None:
@@ -1419,6 +1620,9 @@ class MainWindow(QMainWindow):
         m_tools.addAction("Check for a newer FFmpeg…", lambda: self.check_ffmpeg_update(True))
         m_tools.addAction("Video codec reference (?)", lambda: self.help.open("video"))
         m_tools.addAction("Audio codec reference (?)", lambda: self.help.open("audio"))
+        m_tools.addAction("Segment container reference (?)", lambda: self.help.open("segment"))
+        m_tools.addAction("Capture engine reference (?)", lambda: self.help.open("capture"))
+        m_tools.addAction("Test video + audio + segment codecs", lambda: self.run_codec_test("all"))
         m_tools.addSeparator()
         m_tools.addAction("Verify log integrity", self.verify_logs)
         m_tools.addAction("Copy diagnostic report", lambda: self.diagnostics("copy"))
@@ -1471,6 +1675,10 @@ class MainWindow(QMainWindow):
 
     def _build_tray(self) -> None:
         self.tray = QSystemTrayIcon(make_icon("#7d8590"), self)
+        self._tray_color, self._tray_icons, self._tray_t0 = "#7d8590", {}, time.monotonic()
+        self.tray_anim = QTimer(self)
+        self.tray_anim.setInterval(80)
+        self.tray_anim.timeout.connect(self._tray_anim_tick)
         self._tray_ok = QSystemTrayIcon.isSystemTrayAvailable()
         if not self._tray_ok:
             L.warning("no system tray available: the close button will quit the app")
@@ -1532,12 +1740,7 @@ class MainWindow(QMainWindow):
             if self.dashboard.isVisible():
                 self.dashboard.hide()
             self.engine.stop()
-            if keyboard is not None:
-                for h in self._hk_handles:
-                    try:
-                        keyboard.remove_hotkey(h)
-                    except Exception:
-                        pass
+            self.hotkeys.stop()
             self.tray.hide()
         finally:
             QApplication.restoreOverrideCursor()
@@ -1573,6 +1776,9 @@ def qt_message_handler(mode, context, message) -> None:
 
 
 def main() -> int:
+    if "--pyir-probe" in sys.argv:                 # helper mode of the frozen exe: print audio-device info and exit
+        core.probe_main(sys.argv[sys.argv.index("--pyir-probe") + 1])
+        return 0
     cfg, notes, existed = core.load_config(core.CONFIG_PATH)
     # logging first, so that everything that happens afterwards is recorded
     hub.start(core.LOG_PATH, cfg["log_level"], core.log_options(cfg))
@@ -1585,6 +1791,8 @@ def main() -> int:
         L.error(f"could not write the config file: {e}")
     app = QApplication(sys.argv)
     app.setApplicationName("Instant Replay")
+    win.set_app_id("InstantReplay.PyIR")
+    app.setWindowIcon(app_icon())
     app.setQuitOnLastWindowClosed(False)
     apply_dark_palette(app)
     lock = QLockFile(str(core.APP_DIR / "pyir.lock"))

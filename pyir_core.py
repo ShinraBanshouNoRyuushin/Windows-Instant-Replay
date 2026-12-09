@@ -45,14 +45,14 @@ import pyir_ffmpeg as ff
 import pyir_win as win
 from pyir_log import (LEVEL_NAMES, LEVELS, RING_SIZE, LogOptions, describe_report, hub,
                       install_excepthooks, verify_file)
-from pyir_paths import (APP_DIR, CLIP_META_PATH, CONFIG_PATH, ESSENTIALS_DIR, FFMPEG_LOG_DIR,
+from pyir_paths import (FROZEN, APP_DIR, CLIP_META_PATH, CONFIG_PATH, ESSENTIALS_DIR, FFMPEG_LOG_DIR,
                         LOG_PATH, NOWIN, THUMB_DIR)
 from pyir_settings import (SCHEMA, SEGMENT_SECONDS, SETTINGS, RESTART_KEYS, apply_tools, coerce,
                            defaults, load_config, parse_bitrate, parse_process_list, parse_region,
                            parse_resolution, restart_needed, save_config, soft_warnings, validate_all)
 
 APP_NAME = "Instant Replay"
-APP_VERSION = "3.0"
+APP_VERSION = "3.1"
 _applog = hub.logger("app")
 
 
@@ -84,11 +84,23 @@ a.terminate()
 """
 
 
+def _probe_argv(kind: str) -> list[str]:
+    """How to run a probe in a fresh process: `python -c` from source, the exe itself when frozen."""
+    if FROZEN:
+        return [sys.executable, "--pyir-probe", kind]
+    return [sys.executable, "-c", PROBE_CODE if kind == "default" else SCAN_CODE]
+
+
+def probe_main(kind: str) -> None:
+    """Entry point of `pyir_gui.exe --pyir-probe default|scan` (used by the frozen build)."""
+    exec(PROBE_CODE if kind == "default" else SCAN_CODE, {})
+
+
 def probe_default_loopback() -> dict | None:
     """Ask a fresh Python process which device is the Windows default output right now
     (PortAudio caches its device list inside a running process)."""
     try:
-        r = subprocess.run([sys.executable, "-c", PROBE_CODE], capture_output=True, text=True,
+        r = subprocess.run(_probe_argv("default"), capture_output=True, text=True,
                            timeout=20, **NOWIN)
         return json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 else None
     except Exception:
@@ -97,7 +109,7 @@ def probe_default_loopback() -> dict | None:
 
 def scan_wasapi_subprocess() -> tuple[list[str], str | None] | None:
     try:
-        r = subprocess.run([sys.executable, "-c", SCAN_CODE], capture_output=True, text=True,
+        r = subprocess.run(_probe_argv("scan"), capture_output=True, text=True,
                            timeout=25, **NOWIN)
         if r.returncode != 0:
             hub.log("WARNING", "audio", f"device scan failed: {r.stderr.strip()[-300:]}")
@@ -272,7 +284,7 @@ class LoopbackAudio:
 # ===========================================================================
 
 DEFAULT_PRESET = {"nvenc": "p4", "amf": "", "qsv": "", "libx264": "veryfast", "libx265": "veryfast"}
-LOSSLESS_AUDIO = ("flac", "alac", "wavpack", "tta", "pcm_")
+LOSSLESS_AUDIO = ("flac", "alac", "wavpack", "tta", "pcm_", "s302m")
 AUDIO_ALIASES = {"mp3": "libmp3lame", "opus": "libopus", "vorbis": "libvorbis"}
 
 
@@ -390,7 +402,16 @@ def video_encoder_args(c: SimpleNamespace) -> list[str]:
 
 
 def audio_codec_name(c: SimpleNamespace) -> str:
-    return AUDIO_ALIASES.get(c.audio_codec, c.audio_codec)
+    """The encoder that is really used. MPEG-TS cannot carry plain PCM: SMPTE 302M (s302m) is the PCM
+    carrier it accepts (48 kHz, 2/4/6/8 channels, needs -strict -2)."""
+    name = AUDIO_ALIASES.get(c.audio_codec, c.audio_codec)
+    if name.startswith("pcm_") and str(getattr(c, "segment_format", "mpegts")).lower() in ("mpegts", "mpegtsraw"):
+        return "s302m"
+    return name
+
+
+def segment_ext(c: SimpleNamespace) -> str:
+    return ff.muxer_ext(c.ffmpeg_path, str(getattr(c, "segment_format", "mpegts")) or "mpegts")
 
 
 def audio_encoder_args(c: SimpleNamespace) -> list[str]:
@@ -402,7 +423,10 @@ def audio_encoder_args(c: SimpleNamespace) -> list[str]:
     a = ["-c:a", codec]
     if not codec.startswith(LOSSLESS_AUDIO):
         a += ["-b:a", c.audio_bitrate]
-    a += ["-ar", str(c.audio_sample_rate), "-ac", str(c.audio_channels), "-af", ",".join(filters)]
+    rate, chans = c.audio_sample_rate, c.audio_channels
+    if codec == "s302m":                              # SMPTE 302M: 48 kHz and 2 / 4 / 6 / 8 channels only
+        rate, chans = 48000, (2 if chans == 1 else chans)
+    a += ["-ar", str(rate), "-ac", str(chans), "-af", ",".join(filters)]
     if c.extra_audio_args.strip():
         a += c.extra_audio_args.split()
     return a
@@ -434,14 +458,15 @@ def build_cmd(c: SimpleNamespace, seg_dir: Path, nseg: int, audio: Any | None, s
             "-r", str(c.fps)]
     if have_audio:
         cmd += audio_encoder_args(c) + ["-map", "0:v", "-map", "1:a"]
-    if template:
-        cmd += ["-output_ts_offset", "{ts_offset}"]
-    elif ts_offset > 0:
-        cmd += ["-output_ts_offset", f"{ts_offset:.3f}"]
-    cmd += ["-f", "segment", "-segment_time", str(SEGMENT_SECONDS), "-segment_format", "mpegts",
+    if have_audio and audio_codec_name(c) in ff.STRICT_AUDIO:
+        cmd += ["-strict", "-2"]                         # experimental encoders (s302m ...)
+    cmd += ["-output_ts_offset", "{ts_offset}" if template else f"{ts_offset:.3f}"]
+    fmt = (c.segment_format or "mpegts").strip()
+    ext = segment_ext(c)
+    cmd += ["-f", "segment", "-segment_time", str(SEGMENT_SECONDS), "-segment_format", fmt,
             "-segment_wrap", "{segment_wrap}" if template else str(nseg),
             "-segment_start_number", "{segment_start}" if template else str(start_number),
-            "{segment_dir}/seg_%03d.ts" if template else str(seg_dir / "seg_%03d.ts")]
+            f"{{segment_dir}}/seg_%03d.{ext}" if template else str(seg_dir / f"seg_%03d.{ext}")]
     return cmd
 
 
@@ -472,8 +497,11 @@ def record_preview(cfg: dict[str, Any]) -> str:
 
 
 def save_template(cfg: dict[str, Any]) -> str:
-    toks = ["{ffmpeg}", "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts", "-i", "{input}",
-            "-c", "copy", "-avoid_negative_ts", "make_zero", "{trim}", "{metadata}"]
+    toks = ["{ffmpeg}", "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts", "{input_opts}", "-i", "{input}",
+            "-c", "copy"]
+    if cfg["audio_source"] != "none" and audio_codec_name(SimpleNamespace(**cfg)) == "s302m":
+        toks += ["-c:a", "pcm_s16le"]            # s302m (the PCM carrier of MPEG-TS) cannot go into mp4 / mkv as is
+    toks += ["-avoid_negative_ts", "make_zero", "{trim}", "{metadata}"]
     if cfg["container"] == "mp4":
         toks += ["-movflags", "+faststart"]
         if "hevc" in cfg["video_encoder"] or cfg["video_encoder"] == "libx265":
@@ -482,15 +510,16 @@ def save_template(cfg: dict[str, Any]) -> str:
     return ff.join_cmdline(toks)
 
 
-def save_argv(cfg: dict[str, Any], src: Path, out: Path, trim: list[str], meta: list[str]) -> list[str]:
+def save_argv(cfg: dict[str, Any], src: Path, out: Path, trim: list[str], meta: list[str],
+              input_opts: list[str] | None = None) -> list[str]:
     text = cfg["save_cmd_override"].strip() or save_template(cfg)
     return ff.expand_tokens(ff.split_cmdline(text),
                             {"ffmpeg": cfg["ffmpeg_path"], "input": str(src), "output": str(out)},
-                            {"trim": trim, "metadata": meta})
+                            {"trim": trim, "metadata": meta, "input_opts": input_opts or []})
 
 
 def save_preview(cfg: dict[str, Any]) -> str:
-    return ff.join_cmdline(save_argv(cfg, Path("<segments>/_join.ts"), Path("<clips>/Replay.mp4"),
+    return ff.join_cmdline(save_argv(cfg, Path("<segments>/_join." + ff.muxer_ext(cfg["ffmpeg_path"], cfg["segment_format"])), Path("<clips>/Replay.mp4"),
                                      ["-t", "299.900"],
                                      ["-metadata", "title=Window title", "-metadata", "comment=Program: game.exe"]))
 
@@ -498,6 +527,12 @@ def save_preview(cfg: dict[str, Any]) -> str:
 def command_warnings(cfg: dict[str, Any]) -> list[str]:
     """Advice about codec / container combinations (never blocks)."""
     w: list[str] = []
+    if cfg["segment_format"].strip().lower() not in ("mpegts", "mpegtsraw"):
+        w.append(f"segment container '{cfg['segment_format']}': use the codec test button to make sure it carries "
+                 "your video and audio codec; segments are joined with the concat demuxer")
+        return w + _custom_cmd_warnings(cfg)
+    if AUDIO_ALIASES.get(cfg["audio_codec"], cfg["audio_codec"]).startswith("pcm_") and cfg["audio_source"] != "none":
+        w.append("MPEG-TS cannot carry plain PCM: s302m (48 kHz, needs -strict -2) is used automatically instead")
     if not ff.ts_compatible(cfg["video_encoder"], "video"):
         w.append(f"video encoder '{cfg['video_encoder']}' is probably not carried by the rolling MPEG-TS "
                  "buffer; recording may fail (H.264 / HEVC / MPEG-2 / MPEG-4 are safe)")
@@ -505,6 +540,11 @@ def command_warnings(cfg: dict[str, Any]) -> list[str]:
             AUDIO_ALIASES.get(cfg["audio_codec"], cfg["audio_codec"]), "audio"):
         w.append(f"audio codec '{cfg['audio_codec']}' is probably not carried by the rolling MPEG-TS "
                  "buffer (AAC, MP3, MP2, AC3, E-AC3, Opus and PCM are safe)")
+    return w + _custom_cmd_warnings(cfg)
+
+
+def _custom_cmd_warnings(cfg: dict[str, Any]) -> list[str]:
+    w: list[str] = []
     cmd = cfg["record_cmd_override"].strip()
     if cmd:
         if "segment" not in cmd:
@@ -547,10 +587,21 @@ def clip_meta_set(name: str, data: dict) -> None:
             hub.log("WARNING", "clips", f"could not write clip metadata: {e}")
 
 
-def expand_clip_name(template: str, focus: dict | None, tag: bool) -> str:
-    proc = win.sanitize_name(Path((focus or {}).get("process", "")).stem) if (tag and focus) else ""
-    window = win.sanitize_name((focus or {}).get("title", "")) if (tag and focus) else ""
-    name = template.replace("{process}", proc or "Desktop").replace("{window}", window or "Desktop")
+def expand_clip_name(template: str, focus: dict | None, tag: bool = True, include_window: bool = True) -> str:
+    """Clip name from the template. The program that had the focus is ALWAYS part of the name (appended as
+    _<program> when the template has no {process}); the window title is appended when there is one
+    (unless switched off). `tag` is kept for old callers and ignored."""
+    f = focus or {}
+    proc = win.sanitize_name(Path(f.get("process", "")).stem, 30) if f.get("process") else "Unknown"
+    title = win.sanitize_name(f.get("title", ""), 40) if f.get("title") else ""
+    if title == "Desktop" and not f.get("title"):
+        title = ""
+    t = template or "Replay_%Y-%m-%d_%H-%M-%S"
+    if "{process}" not in t:
+        t += "_{process}"
+    if include_window and title and "{window}" not in t:
+        t += "_{window}"
+    name = t.replace("{process}", proc).replace("{window}", title)
     name = datetime.now().strftime(name)
     return re.sub(r"_{2,}", "_", name).strip(" ._") or "Replay"
 
@@ -649,6 +700,31 @@ def human_size(n: float) -> str:
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
     return f"{n:.1f} GB"
+
+
+def _seg_start(ffprobe: str, p: Path) -> float | None:
+    """start_time of a finished segment file, None when it cannot be read (still being written)."""
+    try:
+        r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", str(p)],
+                           capture_output=True, text=True, timeout=20, **NOWIN)
+        return float(r.stdout.strip()) if r.returncode == 0 else None
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def order_segments(ffprobe: str, files: list[Path], tail: int = 3) -> tuple[list[Path], list[Path]]:
+    """Oldest -> newest finished segments, plus the ones that cannot be read yet (the segment being written).
+    The file times of the newest files are not reliable for closing containers (mkv / mp4 rewrite a file's header
+    just as the next one is created), so the last few files are ordered by their own start time instead."""
+    files = sorted(files, key=lambda p: p.stat().st_mtime)
+    head, tl = files[:-tail] if tail else files, files[-tail:] if tail else []
+    ok: list[tuple[float, Path]] = []
+    bad: list[Path] = []
+    for p in tl:
+        st = _seg_start(ffprobe, p)
+        (ok.append((st, p)) if st is not None else bad.append(p))
+    ok.sort(key=lambda t: t[0])
+    return head + [p for _s, p in ok], bad
 
 
 # ===========================================================================
@@ -782,17 +858,30 @@ class Engine:
         """Keep the existing buffer across a restart. Drops the newest segment (it was being written
         when the capture broke and may hold a long audio-only tail), then returns the segment number
         to continue from and the timestamp offset that makes the new timeline follow the old one."""
-        segs = sorted(seg_dir.glob("seg_*.ts"), key=lambda p: p.stat().st_mtime)
-        if len(segs) < 2:
-            self._wipe(seg_dir)
-            return 0, 0.0
-        last = segs[-1]
-        m = re.search(r"seg_(\d+)", last.name)
+        files = list(seg_dir.glob(f"seg_*.{self._seg_ext()}"))
+        if (self._sc.segment_format or "mpegts").strip().lower() in ff.BYTE_CONCAT:
+            segs = sorted(files, key=lambda p: p.stat().st_mtime)
+            if len(segs) < 2:
+                self._wipe(seg_dir)
+                return 0, 0.0
+            last = segs[-1]
+            m = re.search(r"seg_(\d+)", last.name)
+            prev = segs[-2]
+        else:
+            done, unfinished = order_segments(self._sc.ffprobe_path, files)
+            if len(done) + len(unfinished) < 2 or not done:
+                self._wipe(seg_dir)
+                return 0, 0.0
+            last = unfinished[0] if unfinished else done[-1]
+            m = re.search(r"seg_(\d+)", last.name)
+            segs = done + ([last] if unfinished else [])
+            prev = done[-1] if unfinished else done[-2] if len(done) > 1 else done[-1]
+            for extra in unfinished[1:]:
+                extra.unlink(missing_ok=True)
         try:
             last.unlink()
         except OSError:
             pass
-        prev = segs[-2]
         try:
             r = subprocess.run([self._sc.ffprobe_path, "-v", "error", "-show_entries",
                                 "format=start_time,duration", "-of", "csv=p=0", str(prev)],
@@ -808,8 +897,11 @@ class Engine:
                     f"timeline offset {end:.2f}s")
         return n, end + 0.02
 
+    def _seg_ext(self) -> str:
+        return segment_ext(self._sc or self.c)
+
     def _wipe(self, seg_dir: Path) -> None:
-        for old in seg_dir.glob("seg_*.ts"):
+        for old in seg_dir.glob("seg_*.*"):
             try:
                 old.unlink()
             except OSError:
@@ -1089,7 +1181,7 @@ class Engine:
         ps_ff = None
         while not stop.wait(1.0):
             try:
-                segs = sorted(seg_dir.glob("seg_*.ts"), key=lambda p: p.stat().st_mtime)
+                segs = sorted(seg_dir.glob(f"seg_*.{self._seg_ext()}"), key=lambda p: p.stat().st_mtime)
                 self.buffer_filled = float(min(sc.buffer_seconds, len(segs) * SEGMENT_SECONDS))
                 if segs and segs[-1].name != last_seg:
                     last_seg = segs[-1].name
@@ -1171,7 +1263,7 @@ class Engine:
         c = self.c
         t_start = time.time()
         try:
-            if focus is None and c.tag_focused_window and self.focus_provider:
+            if focus is None and self.focus_provider:
                 try:
                     focus = self.focus_provider()
                 except Exception:
@@ -1180,38 +1272,51 @@ class Engine:
                 self.L.info(f"clip attributed to: {focus.get('process', '?')} - '{focus.get('title', '')}' "
                             f"(fullscreen={focus.get('fullscreen')})")
             seg_dir = self._s_seg_dir or self.seg_dir
-            segs = sorted(seg_dir.glob("seg_*.ts"), key=lambda p: p.stat().st_mtime)
+            ext, fmt = self._seg_ext(), (self._sc or c).segment_format.strip().lower()
+            byte_join = fmt in ff.BYTE_CONCAT
+            if byte_join:
+                segs = sorted(seg_dir.glob(f"seg_*.{ext}"), key=lambda p: p.stat().st_mtime)
+            else:                                     # skip the segment that is still being written, fix the order
+                segs, _unfinished = order_segments(c.ffprobe_path, list(seg_dir.glob(f"seg_*.{ext}")))
             want = seconds or c.save_seconds or c.buffer_seconds
             segs = segs[-(int(want) // SEGMENT_SECONDS + 1):]
             if not segs:
                 self.L.warning("save requested but the buffer is empty")
                 return None
-            self.L.info(f"saving clip: {len(segs)} segments (~{len(segs) * SEGMENT_SECONDS}s)")
-            joined = seg_dir / f"_join_{datetime.now().strftime('%H%M%S%f')}.ts"
+            self.L.info(f"saving clip: {len(segs)} segments (~{len(segs) * SEGMENT_SECONDS}s, "
+                        f"{'byte join' if byte_join else 'concat demuxer'})")
+            stamp = datetime.now().strftime('%H%M%S%f')
+            joined = seg_dir / f"_join_{stamp}.{ext if byte_join else 'txt'}"
+            input_opts: list[str] = []
             try:
                 skipped = 0
-                with open(joined, "wb") as out:
-                    for s in segs:
-                        try:
-                            with open(s, "rb") as f:
-                                shutil.copyfileobj(f, out, 1 << 20)
-                        except OSError as e:
-                            skipped += 1
-                            self.L.warning(f"could not read {s.name}: {e}")
+                if byte_join:
+                    with open(joined, "wb") as out:
+                        for s in segs:
+                            try:
+                                with open(s, "rb") as f:
+                                    shutil.copyfileobj(f, out, 1 << 20)
+                            except OSError as e:
+                                skipped += 1
+                                self.L.warning(f"could not read {s.name}: {e}")
+                else:
+                    joined.write_text("".join("file '" + str(s).replace("\\", "/").replace("'", "'\\''") + "'\n"
+                                              for s in segs), encoding="utf-8")
+                    input_opts = ["-f", "concat", "-safe", "0"]
                 if skipped:
                     self.L.warning(f"{skipped} segment(s) skipped while joining")
                 self.clip_dir.mkdir(parents=True, exist_ok=True)
-                name = expand_clip_name(c.filename_template, focus, bool(c.tag_focused_window))
+                name = expand_clip_name(c.filename_template, focus, True, bool(c.filename_include_window))
                 target = clip_target(self.clip_dir, name, c.container)
 
                 trim: list[str] = []
                 dur = None
                 try:
-                    pr = subprocess.run([c.ffprobe_path, "-v", "error", "-show_entries", "format=duration",
-                                         "-of", "csv=p=0", str(joined)], capture_output=True, text=True,
-                                        timeout=30, **NOWIN)
+                    pr = subprocess.run([c.ffprobe_path, "-v", "error", *input_opts, "-show_entries",
+                                         "format=duration", "-of", "csv=p=0", "-i", str(joined)],
+                                        capture_output=True, text=True, timeout=30, **NOWIN)
                     dur = float(pr.stdout.strip())
-                    if dur > 1.0:        # the newest segment is half written: trim the last 0.1 s
+                    if byte_join and dur > 1.0:   # the newest segment is half written: trim the last 0.1 s
                         trim = ["-t", f"{dur - 0.1:.3f}"]
                 except Exception as e:
                     self.L.warning(f"could not measure the joined buffer ({e}); not trimming")
@@ -1222,13 +1327,13 @@ class Engine:
                             "-metadata", f"comment=Program: {prog} | Window: {title} | Saved: "
                                          f"{datetime.now():%Y-%m-%d %H:%M:%S}",
                             "-metadata", "encoder=Instant Replay"]
-                cmd = save_argv(self.cfg, joined, target, trim, meta)
+                cmd = save_argv(self.cfg, joined, target, trim, meta, input_opts)
                 self.L.trace("save command: " + ff.join_cmdline(cmd))
                 r = subprocess.run(cmd, capture_output=True, text=True, **NOWIN)
                 if r.returncode != 0:
                     self.L.error(f"saving failed (ffmpeg code {r.returncode}): {r.stderr.strip()}")
                     return None
-                length = (dur - 0.1) if dur else len(segs) * SEGMENT_SECONDS
+                length = (dur - (0.1 if byte_join else 0.0)) if dur else len(segs) * SEGMENT_SECONDS
                 self.L.info(f"clip saved: {target} ({length:.1f}s, {target.stat().st_size / 1e6:.1f} MB, "
                             f"took {time.time() - t_start:.2f}s)")
                 clip_meta_set(target.name, {"process": (focus or {}).get("process", ""),
@@ -1256,6 +1361,36 @@ class Engine:
             return None
         finally:
             self.saving.release()
+
+
+# ===========================================================================
+# codec / container tests (the Test buttons)
+# ===========================================================================
+
+def codec_test(cfg: dict[str, Any], kind: str) -> dict[str, Any]:
+    """Really encode ~1.5 s with the CURRENT settings and read the result back with ffprobe.
+    kind: video | audio | segment. See pyir_ffmpeg.test_codec for the result layout."""
+    c = SimpleNamespace(**cfg)
+    fmt = (cfg["segment_format"] or "mpegts").strip()
+    has_audio = cfg["audio_source"] != "none"
+    aenc = audio_codec_name(c) if has_audio else ""
+    rate, chans = cfg["audio_sample_rate"], cfg["audio_channels"]
+    if aenc == "s302m":
+        rate, chans = 48000, (2 if chans == 1 else chans)
+    aargs = ["-ar", str(rate), "-ac", str(chans)] + ([] if aenc.startswith(LOSSLESS_AUDIO) else ["-b:a", cfg["audio_bitrate"]])
+    vargs = video_encoder_args(c)[2:]                         # everything after "-c:v <encoder>"
+    if kind == "audio" and not has_audio:
+        return {"ok": True, "skipped": True, "summary": "Audio is switched off (audio source = none): nothing to test.",
+                "lines": [], "command": "", "stderr": ""}
+    if kind == "video":
+        return ff.test_codec(cfg, "video", cfg["video_encoder"], video_args=vargs, segment_fmt=fmt)
+    if kind == "audio":
+        r = ff.test_codec(cfg, "audio", aenc, audio_args=aargs, segment_fmt=fmt)
+        if aenc != AUDIO_ALIASES.get(cfg["audio_codec"], cfg["audio_codec"]):
+            r["lines"].append(f"'{cfg['audio_codec']}' is replaced by '{aenc}' for {fmt} segments")
+        return r
+    return ff.test_codec(cfg, "segment", cfg["video_encoder"], video_args=vargs, audio_args=aargs if has_audio else None,
+                         segment_fmt=fmt, video_enc=cfg["video_encoder"], audio_enc=aenc, clip_container=cfg["container"])
 
 
 # ===========================================================================
@@ -1425,8 +1560,6 @@ def _build_cli_parser() -> argparse.ArgumentParser:
 
 
 def cli_main() -> None:
-    import keyboard
-
     parser = _build_cli_parser()
     args = parser.parse_args()
     cfg, notes, existed = load_config(CONFIG_PATH)
@@ -1490,8 +1623,13 @@ def cli_main() -> None:
     if not eng.start():
         hub.close()
         sys.exit("could not start recording - see the log")
-    keyboard.add_hotkey(cfg["hotkey"], lambda: threading.Thread(
+    from pyir_hotkeys import HotkeyManager
+    hk = HotkeyManager()
+    hk.start()
+    err = hk.set("save", cfg["hotkey"], lambda: threading.Thread(
         target=eng.save_clip, kwargs={"focus": win.foreground_info()}, daemon=True).start())
+    if err:
+        _applog.error(f"hotkey {cfg['hotkey']!r} not registered: {err}")
     _applog.info(f"press {cfg['hotkey']} to save a clip | Ctrl+C to quit")
     try:
         while eng.state != "error":

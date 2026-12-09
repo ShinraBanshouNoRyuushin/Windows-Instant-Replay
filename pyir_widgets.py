@@ -100,7 +100,10 @@ LABELS = {
     "audio_channels": "Channels", "audio_gain_db": "Volume change (dB)", "audio_offset_ms": "Audio delay (ms)",
     "extra_audio_args": "Extra audio arguments", "container": "Clip format",
     "filename_template": "File name pattern", "buffer_seconds": "Buffer length (s)",
-    "save_seconds": "Seconds per clip (0 = all)", "tag_focused_window": "Remember the focused program",
+    "save_seconds": "Seconds per clip (0 = all)", "filename_include_window": "Add window title to clip name", "segment_format": "Segment container",
+    "toggle_hotkey": "Recording on / off hotkey", "toggle_popup": "Pop-up when recording is turned on / off",
+    "toggle_popup_duration": "On / off pop-up visible for (s)", "notifier_roll_edge": "Roll-in edge",
+    "tray_animation": "Tray icon animation", "tray_anim_period_ms": "Tray animation cycle (ms)",
     "embed_metadata": "Write program into file tags", "clip_retention_count": "Keep newest N clips (0 = all)",
     "clip_retention_gb": "Clips folder limit (GB, 0 = off)", "notify_sound": "Beep when a clip is saved",
     "record_on_launch": "Turn Instant Replay on at launch", "close_to_tray": "Close button hides to tray",
@@ -154,19 +157,86 @@ def kb_to_qt(text: str) -> str:
     return "+".join(out)
 
 
-def make_icon(color: str, size: int = 64) -> QIcon:
+def _paint_logo(p: QPainter, s: float, dot: str = "#ff4d5e", dot_alpha: float = 1.0, halo: float = 0.0,
+                background: bool = True) -> None:
+    """The program logo: a replay arrow circling a record dot. dot_alpha / halo drive the tray animation."""
+    import math
+    from PySide6.QtCore import QPointF, QRectF
+    from PySide6.QtGui import QBrush, QLinearGradient, QPen, QPolygonF, QRadialGradient
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    if background:
+        g = QLinearGradient(0, 0, 0, s)
+        g.setColorAt(0, QColor("#2c3550"))
+        g.setColorAt(1, QColor("#0f121a"))
+        p.setBrush(QBrush(g))
+        p.drawRoundedRect(QRectF(s * 0.03, s * 0.03, s * 0.94, s * 0.94), s * 0.22, s * 0.22)
+    c = QPointF(s / 2, s / 2)
+    R = s * 0.33
+    arc_col = QColor("#8fb4ff")
+    pen = QPen(arc_col, s * 0.085)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawArc(QRectF(c.x() - R, c.y() - R, 2 * R, 2 * R), 75 * 16, 275 * 16)      # counter-clockwise arc
+    th = math.radians(350)                                                        # arrow head at the arc's end
+    end = QPointF(c.x() + R * math.cos(th), c.y() - R * math.sin(th))
+    tx, ty = -math.sin(th), -math.cos(th)                                         # travel direction
+    nx, ny = -ty, tx
+    L, W = s * 0.17, s * 0.115
+    tip = QPointF(end.x() + tx * L * 0.55, end.y() + ty * L * 0.55)
+    b1 = QPointF(end.x() - tx * L * 0.45 + nx * W, end.y() - ty * L * 0.45 + ny * W)
+    b2 = QPointF(end.x() - tx * L * 0.45 - nx * W, end.y() - ty * L * 0.45 - ny * W)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(arc_col)
+    p.drawPolygon(QPolygonF([tip, b1, b2]))
+    col = QColor(dot)
+    if halo > 0:
+        rg = QRadialGradient(c, s * 0.34)
+        hc = QColor(dot)
+        hc.setAlphaF(min(1.0, 0.65 * halo))
+        rg.setColorAt(0.0, hc)
+        hc2 = QColor(dot)
+        hc2.setAlphaF(0.0)
+        rg.setColorAt(1.0, hc2)
+        p.setBrush(QBrush(rg))
+        p.drawEllipse(c, s * 0.34, s * 0.34)
+    col.setAlphaF(max(0.0, min(1.0, dot_alpha)))
+    p.setBrush(col)
+    p.drawEllipse(c, s * 0.155, s * 0.155)
+
+
+def make_tray_icon(color: str, dot_alpha: float = 1.0, halo: float = 0.0, size: int = 64) -> QIcon:
     pm = QPixmap(size, size)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#1b1e25"))
-    p.drawRoundedRect(2, 2, size - 4, size - 4, size * 0.22, size * 0.22)
-    p.setBrush(QColor(color))
-    r = size * 0.5
-    p.drawEllipse(int((size - r) / 2), int((size - r) / 2), int(r), int(r))
+    _paint_logo(p, size, color, dot_alpha, halo)
     p.end()
     return QIcon(pm)
+
+
+def make_icon(color: str, size: int = 64) -> QIcon:
+    return make_tray_icon(color, 1.0, 0.0, size)
+
+
+def app_icon() -> QIcon:
+    """Window / taskbar icon: the shipped pyir_icon.ico when present, otherwise the same artwork painted."""
+    from pyir_paths import RES_DIR
+    for name in ("pyir_icon.ico", "pyir_icon.png"):
+        f = RES_DIR / name
+        if f.is_file():
+            ic = QIcon(str(f))
+            if not ic.isNull():
+                return ic
+    ic = QIcon()
+    for sz in (16, 24, 32, 48, 64, 128, 256):
+        pm = QPixmap(sz, sz)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        _paint_logo(p, sz)
+        p.end()
+        ic.addPixmap(pm)
+    return ic
 
 
 def open_path(path) -> None:
@@ -493,6 +563,7 @@ class CodecCombo(QWidget):
     """Editable codec box (type any FFmpeg encoder) with a '?' help button."""
     changed = Signal()
     help_requested = Signal()
+    test_requested = Signal()
 
     def __init__(self, kind: str) -> None:
         super().__init__()
@@ -510,17 +581,37 @@ class CodecCombo(QWidget):
         self.btn = QToolButton()
         self.btn.setObjectName("help")
         self.btn.setText("?")
-        self.btn.setToolTip(f"Show the {kind} codec reference: every encoder with parameters, "
-                            "use cases, examples and command options")
+        what = "container" if kind == "segment" else "codec"
+        self.btn.setToolTip(f"Show the {kind} {what} reference: every {'muxer' if kind == 'segment' else 'encoder'} "
+                            "with parameters, use cases, examples and command options")
         self.btn.clicked.connect(self.help_requested)
+        self.btn_test = QPushButton("Test")
+        self.btn_test.setToolTip({"video": "Encode a 1.5 s test picture with this video codec and read the file "
+                                           "back with ffprobe",
+                                  "audio": "Encode a 1.5 s test tone with this audio codec inside the segment "
+                                           "container and read it back with ffprobe",
+                                  "segment": "Record 1.5 s with your video + audio codec into this segment "
+                                             "container, join the segments and save a clip, then check every "
+                                             "file with ffprobe"}[kind])
+        self.btn_test.clicked.connect(self.test_requested)
         row.addWidget(self.combo, 1)
+        row.addWidget(self.btn_test)
         row.addWidget(self.btn)
         v.addLayout(row)
         self.note = note_label("")
         self.note.setVisible(False)
         v.addWidget(self.note)
         self._names: set[str] = set()
-        self.combo.editTextChanged.connect(lambda _t: (self._check(), self.changed.emit()))
+        self._result: tuple[str, str] | None = None
+        self.combo.editTextChanged.connect(lambda _t: (self.clear_result(), self._check(), self.changed.emit()))
+
+    def clear_result(self) -> None:
+        self._result = None
+
+    def show_result(self, ok: bool, text: str) -> None:
+        """Result of the Test button (shown under the box until the value changes)."""
+        self._result = (text, "infobox" if ok else "warnbox")
+        self._check()
 
     def set_catalog(self, items: list[tuple[str, str, bool]]) -> None:
         cur = self.value()
@@ -542,16 +633,21 @@ class CodecCombo(QWidget):
     def _check(self) -> None:
         v = self.value()
         msgs, kind = [], "muted"
-        if self._names and v and v not in self._names and core.AUDIO_ALIASES.get(v) not in self._names:
-            msgs.append(f"'{v}' is not an encoder of the FFmpeg you are using")
+        what = "muxer" if self.kind == "segment" else "encoder"
+        if self._result:
+            msgs.append(self._result[0])
+            kind = self._result[1]
+        elif self._names and v and v not in self._names and core.AUDIO_ALIASES.get(v) not in self._names:
+            msgs.append(f"'{v}' is not a {what} of the FFmpeg you are using - press Test to check")
             kind = "warnbox"
-        elif v and not ff.ts_compatible(core.AUDIO_ALIASES.get(v, v), self.kind):
-            msgs.append("this codec is probably not carried by the rolling MPEG-TS buffer")
+        elif v and self.kind != "segment" and not ff.ts_compatible(core.AUDIO_ALIASES.get(v, v), self.kind):
+            msgs.append("this codec is probably not carried by an MPEG-TS buffer - press Test to check it "
+                        "in your segment container")
             kind = "warnbox"
         self.note.setObjectName(kind)
         self.note.style().unpolish(self.note)
         self.note.style().polish(self.note)
-        self.note.setText("; ".join(msgs))
+        self.note.setText("\n".join(msgs))
         self.note.setVisible(bool(msgs))
 
     def value(self) -> str:
@@ -561,6 +657,7 @@ class CodecCombo(QWidget):
         self.combo.blockSignals(True)
         self.combo.setEditText(v)
         self.combo.blockSignals(False)
+        self.clear_result()
         self._check()
 
 
@@ -719,6 +816,9 @@ class CommandEditor(QFrame):
         self.warn = note_label("", "warnbox")
         self.warn.setVisible(False)
         v.addWidget(self.warn)
+        self.notice = note_label("", "infobox")
+        self.notice.setVisible(False)
+        v.addWidget(self.notice)
         self._refresh_state()
 
     @staticmethod
@@ -732,6 +832,21 @@ class CommandEditor(QFrame):
         self._override = text
         self._refresh_state()
         self._show()
+
+    def replace_override(self, text: str, notice: str = "") -> None:
+        """Programmatic change of the custom command (GUI values win): the visible text follows at once."""
+        self._override = text
+        self._refresh_state()
+        if self._editing:
+            self.text.blockSignals(True)
+            self.text.setPlainText(text)
+            self.text.blockSignals(False)
+        else:
+            self._show()
+        if notice:
+            self.notice.setText("↻ " + notice)
+            self.notice.setVisible(True)
+            QTimer.singleShot(6000, lambda: self.notice.setVisible(False))
 
     def set_context(self, auto_template: str, preview: str, warnings: list[str]) -> None:
         self._auto, self._preview = auto_template, preview
@@ -801,7 +916,7 @@ class HelpPanel(QWidget):
         super().__init__(host)
         self.host, self.get_cfg = host, get_cfg
         self.kind = "video"
-        self._catalog: dict[str, list] = {"video": [], "audio": []}
+        self._catalog: dict[str, list] = {"video": [], "audio": [], "segment": []}
         self._loading = False
         self._sel = ""
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -818,18 +933,21 @@ class HelpPanel(QWidget):
         head = QHBoxLayout()
         self.title = QLabel("<b style='font-size:16px'>Codec and parameter reference</b>")
         self.b_video, self.b_audio = QPushButton("Video"), QPushButton("Audio")
-        for b in (self.b_video, self.b_audio):
+        self.b_seg, self.b_cap = QPushButton("Segments"), QPushButton("Capture")
+        for b in (self.b_video, self.b_audio, self.b_seg, self.b_cap):
             b.setCheckable(True)
         self.b_video.clicked.connect(lambda: self.show_kind("video"))
         self.b_audio.clicked.connect(lambda: self.show_kind("audio"))
+        self.b_seg.clicked.connect(lambda: self.show_kind("segment"))
+        self.b_cap.clicked.connect(lambda: self.show_kind("capture"))
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search encoders…")
+        self.search.setPlaceholderText("Search…")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
         head.addWidget(self.title)
         head.addStretch(1)
-        head.addWidget(self.b_video)
-        head.addWidget(self.b_audio)
+        for b in (self.b_video, self.b_audio, self.b_seg, self.b_cap):
+            head.addWidget(b)
         v.addLayout(head)
         v.addWidget(self.search)
 
@@ -840,7 +958,7 @@ class HelpPanel(QWidget):
         self.tree.setHeaderLabels(["Encoder", "Type", "Buffer"])
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
-        self.tree.setMinimumWidth(190)
+        self.tree.setMinimumWidth(260)
         self.tree.currentItemChanged.connect(self._selected)
         split.addWidget(self.tree)
         self.tabs = QTabWidget()
@@ -915,7 +1033,8 @@ class HelpPanel(QWidget):
         if not self._catalog["video"] and not self._loading:
             self._loading = True
             cfg = dict(self.get_cfg())
-            threading.Thread(target=lambda: self.catalog_ready.emit(ff.list_encoders(cfg["ffmpeg_path"])),
+            threading.Thread(target=lambda: self.catalog_ready.emit(
+                {**ff.list_encoders(cfg["ffmpeg_path"]), "segment": ff.list_muxers(cfg["ffmpeg_path"])}),
                              name="help-catalog", daemon=True).start()
 
     # ---- content -------------------------------------------------------------------------------
@@ -925,29 +1044,58 @@ class HelpPanel(QWidget):
         self._catalog = cat
         self.show_kind(self.kind)
 
+    TITLES = {"video": ("Video codec reference", ["Encoder", "Type", "Buffer"], "Use this codec"),
+              "audio": ("Audio codec reference", ["Encoder", "Type", "Buffer"], "Use this codec"),
+              "segment": ("Segment container reference", ["Container", "Join", "Ext"], "Use this container"),
+              "capture": ("Capture engine reference", ["Engine", "Frames", "Available"], "Use this engine")}
+
+    def _notes(self, kind: str) -> dict:
+        return {"video": hd.VIDEO_NOTES, "audio": hd.AUDIO_NOTES, "segment": hd.SEGMENT_NOTES,
+                "capture": hd.CAPTURE_NOTES}[kind]
+
     def show_kind(self, kind: str) -> None:
         self.kind = kind
-        self.b_video.setChecked(kind == "video")
-        self.b_audio.setChecked(kind == "audio")
-        notes = hd.VIDEO_NOTES if kind == "video" else hd.AUDIO_NOTES
+        for b, k in ((self.b_video, "video"), (self.b_audio, "audio"), (self.b_seg, "segment"),
+                     (self.b_cap, "capture")):
+            b.setChecked(kind == k)
+        title, heads, use_text = self.TITLES[kind]
+        self.title.setText(f"<b style='font-size:16px'>{title}</b>")
+        self.btn_use.setText(use_text)
+        self.tree.setHeaderLabels(heads)
+        notes = self._notes(kind)
         self.tree.clear()
+        cfgnow = self.get_cfg()
         rows = list(self._catalog.get(kind, []))
-        if not rows:
+        if kind == "capture":
+            rows = [(n, v[1], n in ("ddagrab", "gfxcapture")) for n, v in notes.items()]
+        elif not rows:
             rows = [(n, v[1], ff.is_hardware(n)) for n, v in notes.items()]
         rows.sort(key=lambda r: (r[0] not in notes, r[0].lower()))
         for name, desc, hw in rows:
-            ok = ff.ts_compatible(core.AUDIO_ALIASES.get(name, name), kind)
-            it = QTreeWidgetItem([("★ " if name in notes else "") + name, "hardware" if hw else "software",
-                                  "✔" if ok else "✖"])
+            if kind == "segment":
+                cols = [name, "byte join" if name in ff.BYTE_CONCAT else "concat", ff.MUXER_EXT.get(name, "")]
+                tip2 = "Segments of this format can be glued byte for byte" if name in ff.BYTE_CONCAT \
+                    else "Segments are joined with the concat demuxer"
+            elif kind == "capture":
+                ok = name in ("gdigrab", "testpattern") or ff.has_filter(cfgnow.get("ffmpeg_path", "ffmpeg"), name)
+                cols = [name, "GPU" if hw else "CPU", "✔" if ok else "✖"]
+                tip2 = "Present in this FFmpeg" if ok else "Not present in this FFmpeg build"
+            else:
+                ok = ff.ts_compatible(core.AUDIO_ALIASES.get(name, name), kind)
+                cols = ["hardware" if hw else "software", "✔" if ok else "✖"]
+                cols = [name] + cols
+                tip2 = "Works in the rolling MPEG-TS buffer" if ok else "Probably not carried by MPEG-TS"
+            it = QTreeWidgetItem([("★ " if name in notes else "") + cols[0], cols[1], cols[2]])
             it.setData(0, Qt.ItemDataRole.UserRole, name)
             it.setToolTip(0, desc)
-            it.setToolTip(2, "Works in the rolling MPEG-TS buffer" if ok else "Probably not carried by MPEG-TS")
+            it.setToolTip(2, tip2)
             self.tree.addTopLevelItem(it)
         for c in range(3):
             self.tree.resizeColumnToContents(c)
         self.t_param.setHtml(self._params_html(kind))
         self._filter(self.search.text())
-        cur = self.get_cfg().get("video_encoder" if kind == "video" else "audio_codec", "")
+        cur = cfgnow.get({"video": "video_encoder", "audio": "audio_codec", "segment": "segment_format",
+                          "capture": "capture"}[kind], "")
         for i in range(self.tree.topLevelItemCount()):
             if self.tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole) == cur:
                 self.tree.setCurrentItem(self.tree.topLevelItem(i))
@@ -969,15 +1117,21 @@ class HelpPanel(QWidget):
             return
         name = cur.data(0, Qt.ItemDataRole.UserRole)
         self._sel = name
-        notes = hd.VIDEO_NOTES if self.kind == "video" else hd.AUDIO_NOTES
+        notes = self._notes(self.kind)
         n = notes.get(name)
         hw = ff.is_hardware(name)
-        ts = ff.ts_compatible(core.AUDIO_ALIASES.get(name, name), self.kind)
+        ts = ff.ts_compatible(core.AUDIO_ALIASES.get(name, name), self.kind) if self.kind in ("video", "audio") else True
         desc = cur.toolTip(0)
-        html_ = [f"<h2>{html.escape(n[0] if n else name)}</h2>",
-                 f"<p><b>Encoder name:</b> <code>{html.escape(name)}</code> &nbsp; "
-                 f"<b>Type:</b> {'hardware' if hw else 'software'} &nbsp; "
-                 f"<b>Rolling buffer:</b> {'works' if ts else '<span style=\"color:#ffb347\">probably not supported</span>'}</p>"]
+        if self.kind == "segment":
+            head = (f"<p><b>Muxer name:</b> <code>{html.escape(name)}</code> &nbsp; <b>Joined by:</b> "
+                    f"{'byte-for-byte glue' if name in ff.BYTE_CONCAT else 'concat demuxer'}</p>")
+        elif self.kind == "capture":
+            head = f"<p><b>Engine:</b> <code>{html.escape(name)}</code></p>"
+        else:
+            head = (f"<p><b>Encoder name:</b> <code>{html.escape(name)}</code> &nbsp; "
+                    f"<b>Type:</b> {'hardware' if hw else 'software'} &nbsp; "
+                    f"<b>Rolling buffer:</b> {'works' if ts else '<span style=\"color:#ffb347\">probably not supported</span>'}</p>")
+        html_ = [f"<h2>{html.escape(n[0] if n else name)}</h2>", head]
         if desc:
             html_.append(f"<p><b>FFmpeg says:</b> {html.escape(desc)}</p>")
         if n:
@@ -990,19 +1144,33 @@ class HelpPanel(QWidget):
                          "parameter FFmpeg offers for it. Unknown encoders are started with generic options "
                          "(<code>-b:v</code>, <code>-maxrate</code>, preset / tune / profile if set); put "
                          "anything special into <i>Extra arguments</i>.</p>")
-        html_.append(f"<p style='color:#8b92a5'>{html.escape(hd.GENERAL_NOTES)}</p>")
+        if self.kind in ("video", "audio"):
+            html_.append(f"<p style='color:#8b92a5'>{html.escape(hd.GENERAL_NOTES)}</p>")
         self.t_over.setHtml("".join(html_))
         ex = [f"<h3>Typical command for {html.escape(name)}</h3>"]
         if n and n[4]:
             ex.append(f"<pre>{html.escape(n[4])}</pre>")
         ex.append("<h3>Recipes</h3><pre>" + html.escape(self._recipes(name)) + "</pre>")
         self.t_ex.setHtml("".join(ex))
-        self.t_opts.setPlainText("Loading `ffmpeg -h encoder=" + name + "` …")
+        self.t_opts.setPlainText("Loading the option list from FFmpeg …")
         cfg = dict(self.get_cfg())
-        threading.Thread(target=lambda: self.options_ready.emit(name, ff.encoder_help(cfg["ffmpeg_path"], name)),
+        kind = self.kind
+        getter = {"segment": ff.muxer_help, "capture": ff.capture_help}.get(kind, ff.encoder_help)
+        threading.Thread(target=lambda: self.options_ready.emit(name, getter(cfg["ffmpeg_path"], name)),
                          daemon=True).start()
 
     def _recipes(self, name: str) -> str:
+        if self.kind == "segment":
+            return (f"Segments as {name}:\n  -f segment -segment_time 5 -segment_format {name} -segment_wrap 62 "
+                    f"-segment_start_number 0 <dir>/seg_%03d.{ff.MUXER_EXT.get(name, 'ext')}\n\n"
+                    "Always check with the Test button after changing the container, video or audio codec.")
+        if self.kind == "capture":
+            return {"ddagrab": "-f lavfi -i ddagrab=output_idx=0:framerate=60:draw_mouse=1\n"
+                               "  then  -vf hwdownload,format=bgra,format=nv12",
+                    "gfxcapture": "One program:  -f lavfi -i gfxcapture=window_exe=cs2.exe:max_framerate=60\n"
+                                  "Whole monitor: -f lavfi -i gfxcapture=monitor_idx=0:max_framerate=60",
+                    "gdigrab": "-f gdigrab -framerate 60 -offset_x 0 -offset_y 0 -video_size 1920x1080 -i desktop",
+                    "testpattern": "-re -f lavfi -i testsrc2=size=1280x720:rate=60"}.get(name, "")
         if self.kind == "video":
             return (f"60 fps, steady 12 Mbit/s (best for the rolling buffer):\n  -c:v {name} -b:v 12M -maxrate 12M -bufsize 12M -r 60\n\n"
                     f"Smaller files, quality-based:\n  -c:v {name} -crf 24      (x264/x265)\n  -c:v {name} -rc vbr -cq 28 -b:v 0      (NVENC)\n\n"
@@ -1013,7 +1181,8 @@ class HelpPanel(QWidget):
                 "Mono voice:\n  -c:a aac -b:a 96k -ac 1")
 
     def _params_html(self, kind: str) -> str:
-        rows = hd.VIDEO_PARAMS if kind == "video" else hd.AUDIO_PARAMS
+        rows = {"video": hd.VIDEO_PARAMS, "audio": hd.AUDIO_PARAMS, "segment": hd.SEGMENT_PARAMS,
+                "capture": hd.CAPTURE_PARAMS}[kind]
         out = ["<h2>Parameters</h2><table cellspacing='0' cellpadding='6' width='100%'>"
                "<tr style='background:#232838'><th align='left'>Parameter</th><th align='left'>FFmpeg option</th>"
                "<th align='left'>What it does</th><th align='left'>Typical values</th>"

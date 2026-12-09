@@ -124,6 +124,9 @@ class ClipToast(NoActivateMixin, QWidget):
         self.prog.setVisible(bool(self.prog.text()))
         self.meta.setText(meta)
         self.hint.setText(hint)
+        self.meta.setVisible(True)
+        self.hint.setVisible(True)
+        self.setMinimumWidth(0)
         self.thumb.setVisible(cfg["notifier_thumbnail"])
         if cfg["notifier_thumbnail"]:
             if pixmap and not pixmap.isNull():
@@ -132,6 +135,41 @@ class ClipToast(NoActivateMixin, QWidget):
             else:
                 self.thumb.setPixmap(QPixmap())
                 self.thumb.setText("no preview")
+        self._present(cfg, float(cfg["notifier_duration"]))
+
+    def show_status(self, cfg: dict[str, Any], title: str, text: str, color: str, hint: str = "",
+                    duration: float = 2.0) -> None:
+        """Small text-only pop-up (recording turned on / off). Same look, position and animation as the
+        clip pop-up: all pop-ups share the pop-up settings."""
+        self._cfg, self._action = dict(cfg), "none"
+        self._style(cfg)
+        self.title.setText(title)
+        self.title.setStyleSheet(f"color:{color};font-size:{int(18 * cfg['notifier_scale'] / 100)}px;font-weight:800;")
+        self.name.setText(text)
+        self.prog.setVisible(False)
+        self.meta.setVisible(False)
+        self.hint.setText(hint)
+        self.hint.setVisible(bool(hint))
+        self.thumb.setVisible(False)
+        self.setFixedWidth(int(340 * cfg["notifier_scale"] / 100))
+        self._present(cfg, duration)
+
+    def _edge_start(self, cfg: dict[str, Any], target: QPoint) -> QPoint:
+        """Where the pop-up sits fully outside the screen, for the roll animation."""
+        w, h = self.width(), self.height()
+        g = (QGuiApplication.screenAt(target + QPoint(w // 2, h // 2)) or QGuiApplication.primaryScreen()).geometry()
+        edge = cfg.get("notifier_roll_edge", "auto")
+        if edge == "auto":
+            edge = "left" if target.x() + w // 2 < g.center().x() else "right"
+        if edge == "left":
+            return QPoint(g.left() - w, target.y())
+        if edge == "right":
+            return QPoint(g.right() + 1, target.y())
+        if edge == "top":
+            return QPoint(target.x(), g.top() - h)
+        return QPoint(target.x(), g.bottom() + 1)
+
+    def _present(self, cfg: dict[str, Any], seconds: float) -> None:
         self.adjustSize()
         target = self._target_pos(cfg)
         self._timer.stop()
@@ -140,23 +178,26 @@ class ClipToast(NoActivateMixin, QWidget):
         final = float(cfg["notifier_opacity"])
         anim = cfg["notifier_animation"]
         dur = int(cfg["notifier_fade_in_ms"]) if anim != "none" else 0
-        self.move(target)
-        self.setWindowOpacity(final if dur == 0 else 0.0)
+        self._roll_start = self._edge_start(cfg, target) if anim == "roll" else None
+        self.move(self._roll_start if (anim == "roll" and dur) else target)
+        self.setWindowOpacity(final if (dur == 0 or anim == "roll") else 0.0)
         self.show()
         win.set_noactivate(int(self.winId()), True)
         self._fade.setDuration(max(1, dur))
-        self._fade.setStartValue(0.0 if dur else final)
+        self._fade.setStartValue(final if anim == "roll" else (0.0 if dur else final))
         self._fade.setEndValue(final)
         self._slide.setDuration(max(1, dur))
         self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
-        if anim == "slide" and dur:
+        if anim == "roll" and dur:
+            self._slide.setStartValue(self._roll_start)
+        elif anim == "slide" and dur:
             from_top = "top" in cfg["notifier_position"]
             self._slide.setStartValue(target + QPoint(0, -36 if from_top else 36))
         else:
             self._slide.setStartValue(target)
         self._slide.setEndValue(target)
         self._group.start()
-        self._timer.start(int(float(cfg["notifier_duration"]) * 1000))
+        self._timer.start(int(seconds * 1000))
 
     def _target_pos(self, cfg: dict[str, Any]) -> QPoint:
         w, h = self.width(), self.height()
@@ -189,6 +230,13 @@ class ClipToast(NoActivateMixin, QWidget):
         end = self.pos()
         if anim == "slide":
             end = self.pos() + QPoint(0, -30 if "top" in self._cfg.get("notifier_position", "") else 30)
+        if anim == "roll" and getattr(self, "_roll_start", None) is not None:
+            end = self._roll_start
+            self._fade.setStartValue(self.windowOpacity())
+            self._fade.setEndValue(self.windowOpacity())
+            self._slide.setEasingCurve(QEasingCurve.Type.InCubic)
+        else:
+            self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._slide.setEndValue(end)
         self._group.start()
 

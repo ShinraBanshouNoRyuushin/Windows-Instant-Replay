@@ -219,7 +219,7 @@ def encoder_help(ffmpeg: str, name: str) -> str:
 _TS_VIDEO = ("h264", "libx264", "libopenh264", "hevc", "libx265", "mpeg2", "mpeg1", "mpeg4",
              "libxvid", "vc1", "h263", "dirac", "libschroedinger", "libaom", "libsvtav1", "av1_")
 _TS_AUDIO = ("aac", "libfdk_aac", "mp2", "mp3", "libmp3lame", "libtwolame", "ac3", "eac3", "opus",
-             "libopus", "dts", "pcm_s16le", "pcm_s24le", "pcm_bluray", "libshine", "mp3_mf", "aac_mf")
+             "libopus", "dts", "s302m", "pcm_s16le", "pcm_s24le", "pcm_bluray", "libshine", "mp3_mf", "aac_mf")
 
 
 def ts_compatible(name: str, kind: str) -> bool:
@@ -633,3 +633,302 @@ def expand_tokens(tokens: list[str], singles: dict[str, str], lists: dict[str, l
             t = t.replace("{" + k + "}", str(v))
         out.append(t)
     return out
+
+
+# ---------------------------------------------------------------------------
+# muxers (segment / clip containers)
+# ---------------------------------------------------------------------------
+
+MUXER_EXT = {"mpegts": "ts", "matroska": "mkv", "mp4": "mp4", "mov": "mov", "nut": "nut", "flv": "flv",
+             "mpeg": "mpg", "avi": "avi", "webm": "webm", "ogg": "ogg", "asf": "asf", "ipod": "m4v",
+             "adts": "aac", "mp3": "mp3", "wav": "wav", "mpjpeg": "mjpg", "rawvideo": "yuv", "h264": "h264",
+             "hevc": "h265", "avif": "avif", "matroska,webm": "mkv"}
+BYTE_CONCAT = ("mpegts", "mpeg")           # segments of these can simply be glued together byte for byte
+_mux_cache: dict[tuple[str, float], list[tuple[str, str]]] = {}
+_MUX_RE = re.compile(r"^ [D ]E[ ]+(\S+)\s+(.*)$")
+
+
+def list_muxers(ffmpeg: str) -> list[tuple[str, str, bool]]:
+    """[(name, description, hardware=False)] of every muxer of this FFmpeg, sorted by name."""
+    try:
+        key = (ffmpeg, os.path.getmtime(ffmpeg))
+    except OSError:
+        key = (ffmpeg, 0.0)
+    if key not in _mux_cache:
+        rows: list[tuple[str, str]] = []
+        try:
+            r = subprocess.run([ffmpeg, "-hide_banner", "-muxers"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=30, **NOWIN)
+            for line in r.stdout.splitlines():
+                m = _MUX_RE.match(line)
+                if m and m.group(1) != "=":
+                    rows.append((m.group(1), m.group(2).strip()))
+        except Exception as e:
+            L.warning(f"could not list muxers: {e}")
+        _mux_cache[key] = sorted(rows, key=lambda t: t[0].lower())
+    return [(n, d, False) for n, d in _mux_cache[key]]
+
+
+def muxer_help(ffmpeg: str, name: str) -> str:
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-h", f"muxer={name}"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=30, **NOWIN)
+        return (r.stdout or r.stderr or "").strip() or "(no information)"
+    except Exception as e:
+        return f"(could not run ffmpeg: {e})"
+
+
+_ext_cache: dict[str, str] = {}
+
+
+def muxer_ext(ffmpeg: str, name: str) -> str:
+    """File extension (no dot) FFmpeg uses for this muxer."""
+    name = name.strip().lower()
+    if name in MUXER_EXT:
+        return MUXER_EXT[name]
+    if name not in _ext_cache:
+        m = re.search(r"Common extensions:\s*([\w,]+)", muxer_help(ffmpeg, name))
+        _ext_cache[name] = m.group(1).split(",")[0] if m else re.sub(r"\W", "", name) or "bin"
+    return _ext_cache[name]
+
+
+# ---------------------------------------------------------------------------
+# codec / container support test: really encode a tiny file and read it back with ffprobe
+# ---------------------------------------------------------------------------
+
+_PROBE_NAME = {"h264_nvenc": "h264", "h264_amf": "h264", "h264_qsv": "h264", "libx264": "h264",
+               "libopenh264": "h264", "hevc_nvenc": "hevc", "hevc_amf": "hevc", "hevc_qsv": "hevc",
+               "libx265": "hevc", "av1_nvenc": "av1", "av1_amf": "av1", "av1_qsv": "av1", "libsvtav1": "av1",
+               "libaom-av1": "av1", "libvpx-vp9": "vp9", "libvpx": "vp8", "mpeg2video": "mpeg2video",
+               "libmp3lame": "mp3", "libopus": "opus", "libvorbis": "vorbis", "libfdk_aac": "aac",
+               "libtwolame": "mp2", "libshine": "mp3"}
+
+
+def _run(cmd: list[str], timeout: float) -> tuple[int, str]:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, **NOWIN)
+        return r.returncode, (r.stderr or "") + (r.stdout if r.returncode else "")
+    except subprocess.TimeoutExpired:
+        return 124, "timed out"
+    except OSError as e:
+        return 127, str(e)
+
+
+def _probe_streams(ffprobe: str, path: Path) -> tuple[list[dict], dict, str]:
+    rc, out = None, ""
+    try:
+        r = subprocess.run([ffprobe, "-v", "error", "-count_packets", "-show_entries",
+                            "stream=codec_type,codec_name,width,height,sample_rate,channels,nb_read_packets,"
+                            "r_frame_rate:format=format_name,duration", "-of", "json", str(path)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40, **NOWIN)
+        rc, out = r.returncode, r.stdout
+        if rc != 0:
+            return [], {}, (r.stderr or "ffprobe failed").strip()
+        d = json.loads(out)
+        return d.get("streams", []), d.get("format", {}), ""
+    except Exception as e:
+        return [], {}, f"{type(e).__name__}: {e}"
+
+
+def test_codec(cfg: dict[str, Any], kind: str, name: str = "", audio_args: list[str] | None = None,
+               video_args: list[str] | None = None, segment_fmt: str = "mpegts",
+               video_enc: str = "", audio_enc: str = "", clip_container: str = "") -> dict[str, Any]:
+    """Encode ~1 s of test signal with the chosen codec / container and check the result with ffprobe.
+    kind: video | audio | segment (segment muxer with the selected video + audio codec, joined and remuxed
+    into the clip container).  -> {ok, summary, lines[], command, stderr}"""
+    ffm, ffp = cfg["ffmpeg_path"], cfg["ffprobe_path"]
+    res: dict[str, Any] = {"ok": False, "summary": "", "lines": [], "command": "", "stderr": ""}
+    if not cfg.get("_ffmpeg_ok"):
+        res["summary"] = "FFmpeg is not available."
+        return res
+    tmp = Path(tempfile.mkdtemp(prefix="pyir_codectest_"))
+    base = [ffm, "-hide_banner", "-loglevel", "error", "-y"]
+    vsrc = ["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=1.5"]
+    asrc = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.5"]
+    try:
+        if kind == "video":
+            fmt = segment_fmt
+            out = tmp / f"t.{muxer_ext(ffm, fmt)}"
+            cmd = [*base, *vsrc, "-c:v", name, *(video_args or ["-b:v", "3M"]), "-pix_fmt", "yuv420p",
+                   "-an", "-f", fmt, str(out)]
+            res["command"] = join_cmdline(cmd)
+            rc, err = _run(cmd, 60)
+            res["stderr"] = err.strip()[-1200:]
+            if rc != 0 or not out.exists() or out.stat().st_size == 0:
+                res["summary"] = f"FAILED: '{name}' could not encode a test file into '{fmt}'."
+                res["lines"].append(_last_err(err))
+                return res
+            st, fmtinfo, perr = _probe_streams(ffp, out)
+            v = [s for s in st if s.get("codec_type") == "video"]
+            if perr or not v or int(v[0].get("nb_read_packets") or 0) < 1:
+                res["summary"] = f"FAILED: the test file written by '{name}' is not readable ({perr or 'no video packets'})."
+                return res
+            res["ok"] = True
+            res["summary"] = f"OK: '{name}' encodes and ffprobe reads it back from '{fmt}'."
+            res["lines"] = [f"video stream: {v[0].get('codec_name')} {v[0].get('width')}x{v[0].get('height')}, "
+                            f"{v[0].get('nb_read_packets')} packets, container {fmtinfo.get('format_name')}",
+                            f"expected stream codec: {_PROBE_NAME.get(name, name)}"]
+            if v[0].get("codec_name") not in (_PROBE_NAME.get(name, name), name):
+                res["lines"].append("note: the stream reports a different codec name than expected")
+        elif kind == "audio":
+            fmt = segment_fmt
+            out = tmp / f"t.{muxer_ext(ffm, fmt)}"
+            cmd = [*base, *asrc, "-c:a", name, *(audio_args or ["-b:a", "160k", "-ar", "48000", "-ac", "2"]),
+                   "-vn", *(["-strict", "-2"] if name in STRICT_AUDIO else []), "-f", fmt, str(out)]
+            res["command"] = join_cmdline(cmd)
+            rc, err = _run(cmd, 60)
+            res["stderr"] = err.strip()[-1200:]
+            if rc != 0 or not out.exists() or out.stat().st_size == 0:
+                res["summary"] = f"FAILED: '{name}' cannot be written into '{fmt}'."
+                res["lines"].append(_last_err(err))
+                if name.startswith("pcm_") and fmt == "mpegts":
+                    res["lines"].append("MPEG-TS cannot carry plain PCM; use s302m (needs -strict -2, 48 kHz) - "
+                                        "the recorder substitutes it automatically.")
+                return res
+            st, fmtinfo, perr = _probe_streams(ffp, out)
+            a = [s for s in st if s.get("codec_type") == "audio"]
+            if perr or not a or int(a[0].get("nb_read_packets") or 0) < 1:
+                res["summary"] = f"FAILED: ffprobe cannot read the audio written by '{name}' ({perr or 'no packets'})."
+                return res
+            res["ok"] = True
+            res["summary"] = f"OK: '{name}' works inside '{fmt}'."
+            res["lines"] = [f"audio stream: {a[0].get('codec_name')} {a[0].get('sample_rate')} Hz, "
+                            f"{a[0].get('channels')} ch, {a[0].get('nb_read_packets')} packets, "
+                            f"container {fmtinfo.get('format_name')}"]
+        else:                                               # segment
+            fmt, ext = segment_fmt, muxer_ext(ffm, segment_fmt)
+            sdir = tmp / "seg"
+            sdir.mkdir()
+            maps = ["-map", "0:v"] + (["-map", "1:a"] if audio_enc else [])
+            cmd = [*base, *vsrc, *(asrc if audio_enc else []), "-c:v", video_enc or "libx264",
+                   *(video_args or ["-b:v", "3M"]), "-pix_fmt", "yuv420p",
+                   "-force_key_frames", "expr:gte(t,n_forced*1)"]
+            if audio_enc:
+                cmd += ["-c:a", audio_enc, *(audio_args or ["-b:a", "160k", "-ar", "48000", "-ac", "2"])]
+            cmd += maps + (["-strict", "-2"] if audio_enc in STRICT_AUDIO else [])
+            cmd += ["-output_ts_offset", "0.000", "-f", "segment", "-segment_time", "1", "-segment_format", fmt,
+                    str(sdir / f"seg_%03d.{ext}")]
+            res["command"] = join_cmdline(cmd)
+            rc, err = _run(cmd, 90)
+            res["stderr"] = err.strip()[-1200:]
+            segs = sorted(sdir.glob(f"seg_*.{ext}"))
+            if rc != 0 or not segs:
+                res["summary"] = (f"FAILED: segment container '{fmt}' with video '{video_enc}' + audio "
+                                  f"'{audio_enc or 'none'}' does not work.")
+                res["lines"].append(_last_err(err))
+                return res
+            st, _fi, perr = _probe_streams(ffp, segs[0])
+            kinds = sorted({s.get("codec_type") for s in st})
+            res["lines"].append(f"{len(segs)} segment file(s) written; first one holds: "
+                                f"{', '.join(f'{s.get('codec_type')}={s.get('codec_name')}' for s in st) or perr}")
+            if perr or "video" not in kinds or (audio_enc and "audio" not in kinds):
+                res["summary"] = f"FAILED: a segment is missing a stream ({perr or 'found ' + ', '.join(kinds)})."
+                return res
+            joined = tmp / f"joined.{ext}"
+            if fmt in BYTE_CONCAT:
+                with open(joined, "wb") as o:
+                    for s in segs:
+                        o.write(s.read_bytes())
+                src = ["-fflags", "+genpts", "-i", str(joined)]
+                res["lines"].append("join method: byte-for-byte (the format allows it)")
+            else:
+                lst = tmp / "list.txt"
+                lst.write_text("".join("file '" + str(s).replace("\\", "/").replace("'", "'\\''") + "'\n"
+                                       for s in segs), encoding="utf-8")
+                src = ["-f", "concat", "-safe", "0", "-i", str(lst)]
+                res["lines"].append("join method: concat demuxer")
+            cont = clip_container or cfg.get("container", "mp4")
+            clip = tmp / f"clip.{cont}"
+            cmd2 = [*base, *src, "-c", "copy", *(["-c:a", "pcm_s16le"] if audio_enc == "s302m" else []),
+                    "-avoid_negative_ts", "make_zero", str(clip)]
+            rc2, err2 = _run(cmd2, 60)
+            st2, fi2, perr2 = _probe_streams(ffp, clip) if rc2 == 0 and clip.exists() else ([], {}, _last_err(err2))
+            if rc2 != 0 or perr2 or not st2:
+                res["summary"] = f"FAILED: segments were written but cannot be saved as a .{cont} clip."
+                res["lines"].append(perr2 or _last_err(err2))
+                res["stderr"] = (res["stderr"] + "\n" + err2.strip()[-600:]).strip()
+                return res
+            res["lines"].append(f"clip .{cont}: " + ", ".join(f"{s.get('codec_type')}={s.get('codec_name')}" for s in st2)
+                                + f" ({fi2.get('format_name')})")
+            res["ok"] = True
+            res["summary"] = (f"OK: segments '{fmt}' carry '{video_enc}'"
+                              f"{' + ' + audio_enc if audio_enc else ''} and the clip saves as .{cont}.")
+        return res
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+STRICT_AUDIO = ("s302m", "opus", "dca", "truehd", "mlp", "vorbis", "ac3_fixed")
+
+
+_GENERIC_ERR = ("error while filtering", "error opening output", "error opening input", "conversion failed",
+                "error initializing", "task finished with error", "error sending frames", "terminating thread",
+                "could not write header", "error parsing options", "nothing was written")
+
+
+def _last_err(text: str) -> str:
+    """The most informative error line: the root cause comes before FFmpeg's generic wrap-up lines."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    words = ("error", "invalid", "could not", "cannot", "unsupported", "not supported", "only ", "unknown",
+             "no such", "failed", "not found", "not ")
+    hits = [ln for ln in lines if any(w in ln.lower() for w in words)]
+    for ln in hits:
+        if not any(g in ln.lower() for g in _GENERIC_ERR):
+            return re.sub(r"^\[[^\]]+\]\s*", "", ln)[:300]
+    return (hits or lines or ["no output from FFmpeg"])[0][:300]
+
+
+# ---------------------------------------------------------------------------
+# keep a hand-edited command in sync with the GUI (the GUI always wins)
+# ---------------------------------------------------------------------------
+
+def patch_tokens(custom: list[str], old_auto: list[str], new_auto: list[str]) -> list[str]:
+    """Apply the difference old_auto -> new_auto (what a GUI change did to the automatic command) to the
+    user's own command `custom`. Parts the user removed or rewrote beyond recognition are left alone."""
+    import difflib
+    out = list(custom)
+    sm = difflib.SequenceMatcher(None, old_auto, new_auto, autojunk=False)
+
+    def find(seq: list[str], hay: list[str]) -> int:
+        n = len(seq)
+        for i in range(len(hay) - n + 1):
+            if hay[i:i + n] == seq:
+                return i
+        return -1
+
+    # work from the end so earlier indexes stay valid
+    for tag, i1, i2, j1, j2 in reversed(sm.get_opcodes()):
+        if tag == "equal":
+            continue
+        old_seg, new_seg = old_auto[i1:i2], new_auto[j1:j2]
+        if tag in ("replace", "delete"):
+            ctx = old_auto[max(0, i1 - 1):i1]            # the option name in front of a changed value
+            pos = find(ctx + old_seg, out)
+            if pos < 0 and ctx:
+                pos, ctx = find(old_seg, out), []
+            if pos < 0:
+                continue
+            start = pos + len(ctx)
+            out[start:start + len(old_seg)] = new_seg if tag == "replace" else []
+        else:                                            # insert
+            before = old_auto[max(0, i1 - 2):i1]
+            pos = find(before, out) if before else 0
+            if pos >= 0:
+                at = pos + len(before)
+                # never insert behind the output file name
+                if at >= len(out) and out:
+                    at = len(out) - 1
+                out[at:at] = new_seg
+    return out
+
+
+def capture_help(ffmpeg: str, name: str) -> str:
+    """`ffmpeg -h ...` text for a capture engine (filter or input device)."""
+    topic = "demuxer=gdigrab" if name == "gdigrab" else ("filter=testsrc2" if name == "testpattern" else f"filter={name}")
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-h", topic], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=30, **NOWIN)
+        return (r.stdout or r.stderr or "").strip() or "(no information)"
+    except Exception as e:
+        return f"(could not run ffmpeg: {e})"

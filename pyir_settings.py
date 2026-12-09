@@ -67,9 +67,11 @@ SETTINGS: list[Setting] = [
             "clip file name, no extension. strftime codes and {process} / {window} (the program that "
             "had the focus when you saved) are allowed", "output"),
     Setting("container", "mp4", "clip container", "output", choices=("mp4", "mkv")),
+    Setting("segment_format", "mpegts", "container (muxer) of the rolling-buffer segments: mpegts is the safe "
+            "default; any other FFmpeg muxer can be typed in and is joined with the concat demuxer", "output"),
+    Setting("filename_include_window", True, "also append the focused window's title to the clip name "
+            "(the program name is always appended)", "output"),
     Setting("notify_sound", False, "beep when a clip has been saved", "output"),
-    Setting("tag_focused_window", True, "remember which program / window had the focus when the save "
-            "hotkey was pressed (used in the file name, the file's metadata and the dashboard)", "output"),
     Setting("embed_metadata", True, "write the focused program and window title into the clip's "
             "metadata tags", "output"),
     Setting("clip_retention_count", 0, "keep only the newest N clips (0 = keep all). Older clips in "
@@ -164,6 +166,14 @@ SETTINGS: list[Setting] = [
     Setting("log_fsync_seconds", 5, "force the log to disk at most this many seconds after a line "
             "was written", "logging", minimum=1, maximum=60),
     # ---- dashboard overlay -------------------------------------------------------
+    Setting("toggle_hotkey", "f8", "hotkey that turns recording on / off", "system"),
+    Setting("toggle_popup", True, "show a pop-up when recording is turned on or off", "notifier"),
+    Setting("toggle_popup_duration", 2.0, "seconds the on / off pop-up stays visible", "notifier",
+            minimum=0.5, maximum=15.0),
+    Setting("tray_animation", "pulse", "tray icon while recording: off, pulse (fade in / out), blink, "
+            "or pulse+blink", "system", choices=("off", "pulse", "blink", "pulse+blink")),
+    Setting("tray_anim_period_ms", 1400, "length of one tray animation cycle in milliseconds", "system",
+            minimum=400, maximum=6000),
     Setting("dashboard_hotkey", "alt+f9", "hotkey that opens / closes the clips dashboard", "dashboard"),
     Setting("dashboard_monitor", 0, "screen the dashboard covers (0 = primary)", "dashboard",
             minimum=0, maximum=15),
@@ -203,7 +213,10 @@ SETTINGS: list[Setting] = [
             "notifier", minimum=0.2, maximum=1.0),
     Setting("notifier_scale", 100, "overlay size in percent", "notifier", minimum=60, maximum=250),
     Setting("notifier_animation", "fade", "appear / disappear animation", "notifier",
-            choices=("fade", "slide", "none")),
+            choices=("fade", "slide", "roll", "none")),
+    Setting("notifier_roll_edge", "auto", "roll animation: which screen edge the pop-up rolls out of and "
+            "back into (auto = nearest side edge)", "notifier",
+            choices=("auto", "left", "right", "top", "bottom")),
     Setting("notifier_fade_in_ms", 180, "overlay fade-in time", "notifier", minimum=0, maximum=3000),
     Setting("notifier_fade_out_ms", 450, "overlay fade-out time", "notifier", minimum=0, maximum=3000),
     Setting("notifier_show_process", True, "show the focused program's name in the overlay", "notifier"),
@@ -223,7 +236,7 @@ SETTINGS: list[Setting] = [
     Setting("auto_poll_interval", 2, "seconds between program checks", "auto", minimum=1, maximum=30),
 ]
 SCHEMA: dict[str, Setting] = {s.key: s for s in SETTINGS}
-LEGACY_KEYS = {"ffmpeg_path", "ffprobe_path"}       # replaced by ffmpeg_source / ffmpeg_dir
+LEGACY_KEYS = {"ffmpeg_path", "ffprobe_path", "tag_focused_window"}       # replaced by ffmpeg_source / ffmpeg_dir
 
 # Changing any of these requires restarting FFmpeg (and clears the rolling buffer).
 RESTART_KEYS = frozenset({
@@ -233,7 +246,7 @@ RESTART_KEYS = frozenset({
     "preset", "tune", "profile", "zero_copy", "extra_video_args", "audio_source", "audio_device",
     "follow_default_audio", "audio_follow_interval", "dshow_device", "audio_codec", "audio_bitrate",
     "audio_sample_rate", "audio_channels", "audio_gain_db", "audio_offset_ms", "extra_audio_args",
-    "record_cmd_override", "capture_retry", "capture_retry_max", "capture_stall_seconds",
+    "record_cmd_override", "segment_format", "capture_retry", "capture_retry_max", "capture_stall_seconds",
 })
 
 
@@ -336,11 +349,14 @@ def validate_all(cfg: dict[str, Any]) -> list[str]:
             problems.append(str(e))
     if cfg["audio_source"] == "dshow" and not cfg["dshow_device"]:
         problems.append("audio source is DirectShow but no DirectShow device name is set")
-    for k in ("hotkey", "dashboard_hotkey"):
+    for k in ("hotkey", "dashboard_hotkey", "toggle_hotkey"):
         if not cfg[k].strip():
             problems.append(f"the {k.replace('_', ' ')} must not be empty")
-    if cfg["hotkey"].strip().lower() == cfg["dashboard_hotkey"].strip().lower():
-        problems.append("save hotkey and dashboard hotkey must be different")
+    keys = [cfg[k].strip().lower() for k in ("hotkey", "dashboard_hotkey", "toggle_hotkey") if cfg[k].strip()]
+    if len(set(keys)) != len(keys):
+        problems.append("save, dashboard and on/off hotkeys must all be different")
+    if not cfg["segment_format"].strip():
+        problems.append("the segment container is empty")
     if cfg["auto_mode"] and not parse_process_list(cfg["auto_processes"]):
         problems.append("automatic mode is on but the program list is empty")
     if cfg["ffmpeg_source"] == "custom" and not cfg["ffmpeg_dir"]:

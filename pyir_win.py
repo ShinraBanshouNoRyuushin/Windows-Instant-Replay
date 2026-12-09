@@ -204,6 +204,15 @@ def set_noactivate(hwnd: int, enable: bool = True) -> None:
         pass
 
 
+def set_app_id(app_id: str) -> None:
+    """Own taskbar identity (so the taskbar shows this program's icon, not python.exe's)."""
+    if IS_WIN:
+        try:
+            _sh.SetCurrentProcessExplicitAppUserModelID(app_id)
+        except Exception:
+            pass
+
+
 def keep_topmost(hwnd: int) -> None:
     """Re-assert topmost z-order without activating (games sometimes push windows back)."""
     if IS_WIN and hwnd:
@@ -278,6 +287,9 @@ def start_with_windows_enabled(name: str = "InstantReplay") -> bool:
 
 
 def autostart_command() -> str:
+    if getattr(sys, "frozen", False) or "__compiled__" in globals():     # built .exe: just start the exe
+        me = os.path.abspath(sys.argv[0]) if sys.argv and os.path.exists(sys.argv[0]) else sys.executable
+        return f'"{me}"'
     exe = sys.executable
     pw = os.path.join(os.path.dirname(exe), "pythonw.exe")
     if os.path.exists(pw):
