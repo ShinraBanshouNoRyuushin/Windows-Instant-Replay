@@ -42,7 +42,9 @@ except ImportError:
     psutil = None
 
 import pyir_ffmpeg as ff
+import pyir_resources as rs
 import pyir_win as win
+from pyir_ring import ClockRing
 from pyir_log import (LEVEL_NAMES, LEVELS, RING_SIZE, LogOptions, describe_report, hub,
                       install_excepthooks, verify_file)
 from pyir_paths import (FROZEN, APP_DIR, CLIP_META_PATH, CONFIG_PATH, ESSENTIALS_DIR, FFMPEG_LOG_DIR,
@@ -52,7 +54,7 @@ from pyir_settings import (SCHEMA, SEGMENT_SECONDS, SETTINGS, RESTART_KEYS, appl
                            parse_resolution, restart_needed, save_config, soft_warnings, validate_all)
 
 APP_NAME = "Instant Replay"
-APP_VERSION = "3.1"
+APP_VERSION = "3.2"
 _applog = hub.logger("app")
 
 
@@ -394,6 +396,10 @@ def video_encoder_args(c: SimpleNamespace) -> list[str]:
             a += ["-tune", tune]
         a += {"cbr": ["-b:v", br, "-maxrate", br, "-bufsize", br], "vbr": ["-b:v", br, "-maxrate", peak],
               "cq": ["-q:v", q]}[rc]
+    if fam == "nvenc" and getattr(c, "gpu_encoder_index", -1) >= 0:
+        a += ["-gpu", str(c.gpu_encoder_index)]
+    if getattr(c, "encoder_threads", 0):
+        a += ["-threads", str(c.encoder_threads)]
     if c.profile:
         a += ["-profile:v", c.profile]
     if c.extra_video_args.strip():
@@ -401,17 +407,57 @@ def video_encoder_args(c: SimpleNamespace) -> list[str]:
     return a
 
 
+def _get(c: Any, key: str, default: Any = None) -> Any:
+    return c.get(key, default) if isinstance(c, dict) else getattr(c, key, default)
+
+
+def effective_mode(c: Any) -> str:
+    """'ring' (continuous circular buffer) or 'segments' (classic files). A hand-written recording command
+    that does not write to pipe:1 forces segments, because the ring needs the stream on stdout."""
+    if _get(c, "buffer_mode", "ring") != "ring":
+        return "segments"
+    ov = (_get(c, "record_cmd_override", "") or "").strip()
+    return "segments" if ov and "pipe:1" not in ov else "ring"
+
+
+def seg_format(c: Any) -> str:
+    if effective_mode(c) == "ring":
+        return "mpegts"
+    return (_get(c, "segment_format", "mpegts") or "mpegts").strip()
+
+
+def ring_capacity_bytes(c: Any) -> int:
+    """Size of the ring: the data of buffer + keyframe lead + slack, from the bitrates (or the setting)."""
+    mb = int(_get(c, "ring_size_mb", 0) or 0)
+    if mb:
+        return mb << 20
+    vb = parse_bitrate(_get(c, "video_bitrate", "12M")) or 12e6
+    rc = _get(c, "rate_control", "cbr")
+    if rc == "vbr":
+        vb = parse_bitrate(_get(c, "max_bitrate", "")) or vb * 1.5
+    elif rc == "cq":
+        vb = 40e6                                    # unknown: assume a busy picture
+    ab = 0.0
+    if _get(c, "audio_source", "wasapi") != "none":
+        name = audio_codec_name(c if not isinstance(c, dict) else SimpleNamespace(**c))
+        ab = 48000 * 2 * 16 if name == "s302m" or name.startswith("pcm_") else (
+            parse_bitrate(_get(c, "audio_bitrate", "160k")) or 160e3)
+    bps = (vb + ab) * 1.12                           # transport stream overhead
+    secs = float(_get(c, "buffer_seconds", 300)) + 2 * float(_get(c, "keyframe_seconds", 2.0)) + 10
+    return max(32 << 20, int(bps / 8 * secs * 1.35))  # +35 %: bitrate peaks, and a clip being read
+
+
 def audio_codec_name(c: SimpleNamespace) -> str:
     """The encoder that is really used. MPEG-TS cannot carry plain PCM: SMPTE 302M (s302m) is the PCM
     carrier it accepts (48 kHz, 2/4/6/8 channels, needs -strict -2)."""
     name = AUDIO_ALIASES.get(c.audio_codec, c.audio_codec)
-    if name.startswith("pcm_") and str(getattr(c, "segment_format", "mpegts")).lower() in ("mpegts", "mpegtsraw"):
+    if name.startswith("pcm_") and seg_format(c).lower() in ("mpegts", "mpegtsraw"):
         return "s302m"
     return name
 
 
 def segment_ext(c: SimpleNamespace) -> str:
-    return ff.muxer_ext(c.ffmpeg_path, str(getattr(c, "segment_format", "mpegts")) or "mpegts")
+    return ff.muxer_ext(c.ffmpeg_path, seg_format(c) or "mpegts")
 
 
 def audio_encoder_args(c: SimpleNamespace) -> list[str]:
@@ -439,6 +485,9 @@ def build_cmd(c: SimpleNamespace, seg_dir: Path, nseg: int, audio: Any | None, s
     cmd: list[str] = ["{ffmpeg}" if template else c.ffmpeg_path, "-hide_banner",
                       "-loglevel", ffmpeg_loglevel(vars(c)), "-y",
                       "-nostats", "-progress", "pipe:2", "-stats_period", "0.5"]
+    if getattr(c, "filter_threads", 0):
+        cmd += ["-filter_threads", str(c.filter_threads)]
+    ring = effective_mode(c) == "ring"
     inp, gpu_frames = capture_input_args(c)
     cmd += inp
     have_audio = c.audio_source != "none"
@@ -454,14 +503,19 @@ def build_cmd(c: SimpleNamespace, seg_dir: Path, nseg: int, audio: Any | None, s
     vf = video_filter(c, gpu_frames)
     if vf:
         cmd += ["-vf", vf]
-    cmd += ["-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT_SECONDS})", "-fps_mode", "cfr",
+    kf = float(getattr(c, "keyframe_seconds", SEGMENT_SECONDS)) if ring else SEGMENT_SECONDS
+    cmd += ["-force_key_frames", f"expr:gte(t,n_forced*{kf:g})", "-fps_mode", "cfr",
             "-r", str(c.fps)]
     if have_audio:
         cmd += audio_encoder_args(c) + ["-map", "0:v", "-map", "1:a"]
     if have_audio and audio_codec_name(c) in ff.STRICT_AUDIO:
         cmd += ["-strict", "-2"]                         # experimental encoders (s302m ...)
     cmd += ["-output_ts_offset", "{ts_offset}" if template else f"{ts_offset:.3f}"]
-    fmt = (c.segment_format or "mpegts").strip()
+    if ring:                                   # ONE continuous transport stream on stdout; the ring stores it
+        cmd += ["-f", "mpegts", "-mpegts_flags", "+pat_pmt_at_frames", "-muxdelay", "0", "-muxpreload", "0",
+                "-flush_packets", "1", "pipe:1"]
+        return cmd
+    fmt = seg_format(c)
     ext = segment_ext(c)
     cmd += ["-f", "segment", "-segment_time", str(SEGMENT_SECONDS), "-segment_format", fmt,
             "-segment_wrap", "{segment_wrap}" if template else str(nseg),
@@ -499,11 +553,15 @@ def record_preview(cfg: dict[str, Any]) -> str:
 def save_template(cfg: dict[str, Any]) -> str:
     toks = ["{ffmpeg}", "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts", "{input_opts}", "-i", "{input}",
             "-c", "copy"]
-    if cfg["audio_source"] != "none" and audio_codec_name(SimpleNamespace(**cfg)) == "s302m":
-        toks += ["-c:a", "pcm_s16le"]            # s302m (the PCM carrier of MPEG-TS) cannot go into mp4 / mkv as is
+    if cfg["audio_source"] != "none":
+        if cfg["clip_audio"] == "aac":
+            toks += ["-c:a", "aac", "-b:a", "320k"]
+        elif audio_codec_name(SimpleNamespace(**cfg)) == "s302m":
+            toks += ["-c:a", "pcm_s16le"]        # s302m (the PCM carrier of MPEG-TS) cannot go into mp4 / mkv as is
     toks += ["-avoid_negative_ts", "make_zero", "{trim}", "{metadata}"]
     if cfg["container"] == "mp4":
-        toks += ["-movflags", "+faststart"]
+        if cfg["clip_faststart"]:
+            toks += ["-movflags", "+faststart"]
         if "hevc" in cfg["video_encoder"] or cfg["video_encoder"] == "libx265":
             toks += ["-tag:v", "hvc1"]
     toks.append("{output}")
@@ -527,7 +585,11 @@ def save_preview(cfg: dict[str, Any]) -> str:
 def command_warnings(cfg: dict[str, Any]) -> list[str]:
     """Advice about codec / container combinations (never blocks)."""
     w: list[str] = []
-    if cfg["segment_format"].strip().lower() not in ("mpegts", "mpegtsraw"):
+    if cfg["buffer_mode"] == "ring" and effective_mode(cfg) == "segments":
+        w.append("this custom recording command does not write to pipe:1, so the circular buffer cannot be used: "
+                 "the classic segment buffer is used instead (press Reset to go back to the ring)")
+        return w + _custom_cmd_warnings(cfg)
+    if effective_mode(cfg) == "segments" and cfg["segment_format"].strip().lower() not in ("mpegts", "mpegtsraw"):
         w.append(f"segment container '{cfg['segment_format']}': use the codec test button to make sure it carries "
                  "your video and audio codec; segments are joined with the concat demuxer")
         return w + _custom_cmd_warnings(cfg)
@@ -547,11 +609,14 @@ def _custom_cmd_warnings(cfg: dict[str, Any]) -> list[str]:
     w: list[str] = []
     cmd = cfg["record_cmd_override"].strip()
     if cmd:
-        if "segment" not in cmd:
-            w.append("the custom recording command has no segment muxer: the rolling buffer needs "
-                     "'-f segment ... {segment_dir}/seg_%03d.ts'")
-        if "{segment_dir}" not in cmd and "seg_%03d" not in cmd:
-            w.append("the custom recording command does not write seg_%03d.ts files into the buffer folder")
+        if effective_mode(cfg) == "segments":
+            if "segment" not in cmd:
+                w.append("the custom recording command has no segment muxer: the segment buffer needs "
+                         "'-f segment ... {segment_dir}/seg_%03d.ts'")
+            if "{segment_dir}" not in cmd and "seg_%03d" not in cmd:
+                w.append("the custom recording command does not write seg_%03d.ts files into the buffer folder")
+        elif "mpegts" not in cmd:
+            w.append("the ring buffer needs the stream as MPEG-TS on stdout:  ... -f mpegts ... pipe:1")
         if cfg["audio_source"] == "wasapi" and "pipe:0" not in cmd:
             w.append("audio source is WASAPI but the custom command has no '-i pipe:0' input")
         if "{ts_offset}" not in cmd:
@@ -702,29 +767,30 @@ def human_size(n: float) -> str:
     return f"{n:.1f} GB"
 
 
-def _seg_start(ffprobe: str, p: Path) -> float | None:
-    """start_time of a finished segment file, None when it cannot be read (still being written)."""
-    try:
-        r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", str(p)],
-                           capture_output=True, text=True, timeout=20, **NOWIN)
-        return float(r.stdout.strip()) if r.returncode == 0 else None
-    except (ValueError, OSError, subprocess.TimeoutExpired):
-        return None
-
-
-def order_segments(ffprobe: str, files: list[Path], tail: int = 3) -> tuple[list[Path], list[Path]]:
-    """Oldest -> newest finished segments, plus the ones that cannot be read yet (the segment being written).
-    The file times of the newest files are not reliable for closing containers (mkv / mp4 rewrite a file's header
-    just as the next one is created), so the last few files are ordered by their own start time instead."""
-    files = sorted(files, key=lambda p: p.stat().st_mtime)
-    head, tl = files[:-tail] if tail else files, files[-tail:] if tail else []
-    ok: list[tuple[float, Path]] = []
-    bad: list[Path] = []
-    for p in tl:
-        st = _seg_start(ffprobe, p)
-        (ok.append((st, p)) if st is not None else bad.append(p))
-    ok.sort(key=lambda t: t[0])
-    return head + [p for _s, p in ok], bad
+def chronological_segments(files: list[Path], nseg: int) -> tuple[list[Path], Path | None]:
+    """Segments oldest -> newest and the one being written (the head), worked out from the segment NUMBERS
+    (the ring of files is numbered consecutively) - no probing, no reliance on file times of the newest files."""
+    nums: dict[int, Path] = {}
+    for p in files:
+        m = re.search(r"seg_(\d+)", p.name)
+        if m:
+            nums[int(m.group(1))] = p
+    if not nums:
+        return [], None
+    keys = sorted(nums)
+    if len(keys) < nseg and keys[-1] - keys[0] + 1 == len(keys):
+        order = keys                                    # not wrapped yet: numeric order is time order
+    else:                                               # wrapped: the oldest file follows the one being written
+        def mt(k: int) -> float:
+            try:
+                return nums[k].stat().st_mtime
+            except OSError:
+                return 0.0
+        by_time = sorted(keys, key=mt)
+        cand = by_time[:-2] or by_time                  # the two newest files by time are the ambiguous ones
+        i = keys.index(cand[0])
+        order = keys[i:] + keys[:i]
+    return [nums[k] for k in order], nums[order[-1]]
 
 
 # ===========================================================================
@@ -736,6 +802,7 @@ PROGRESS_KEYS = re.compile(r"^(frame|fps|stream_\d+_\d+_q|bitrate|total_size|out
 ERROR_WORDS = ("error", "failed", "invalid", "cannot", "could not", "no such", "unable", "not found",
                "denied", "unsupported")
 WARN_WORDS = ("warning", "dup", "drop", "deprecated", "overrun", "underrun", "late", "discard")
+HARMLESS = ("duplicated output frame", "dup!", "returning internal buffer")
 CAPTURE_LOSS = ("acquirenextframe failed", "887a0026", "dxgi_error_access_lost", "access_lost")
 FF_LEVELS = {"quiet": -8, "panic": 0, "fatal": 8, "error": 16, "warning": 24, "info": 32,
              "verbose": 40, "debug": 48, "trace": 56}
@@ -777,6 +844,9 @@ class Engine:
         self._sc: SimpleNamespace | None = None      # settings of the running session
         self._s_seg_dir: Path | None = None
         self._s_nseg = 0
+        self.ring: ClockRing | None = None
+        self.mode = "segments"
+        self.on_save_start: Callable[[], None] | None = None
         self.set_config(cfg)
 
     # ---- configuration -------------------------------------------------------
@@ -845,6 +915,7 @@ class Engine:
             for t in self._threads:
                 t.join(timeout=2)
             self._threads = []
+            self._close_ring()
             self.buffer_filled = 0.0
             self._set_state("stopped")
 
@@ -868,16 +939,12 @@ class Engine:
             m = re.search(r"seg_(\d+)", last.name)
             prev = segs[-2]
         else:
-            done, unfinished = order_segments(self._sc.ffprobe_path, files)
-            if len(done) + len(unfinished) < 2 or not done:
+            order, head = chronological_segments(files, self._s_nseg)
+            if len(order) < 2 or head is None:
                 self._wipe(seg_dir)
                 return 0, 0.0
-            last = unfinished[0] if unfinished else done[-1]
+            last, segs, prev = head, order, order[-2]
             m = re.search(r"seg_(\d+)", last.name)
-            segs = done + ([last] if unfinished else [])
-            prev = done[-1] if unfinished else done[-2] if len(done) > 1 else done[-1]
-            for extra in unfinished[1:]:
-                extra.unlink(missing_ok=True)
         try:
             last.unlink()
         except OSError:
@@ -911,7 +978,16 @@ class Engine:
         c, seg_dir, nseg = self._sc, self._s_seg_dir, self._s_nseg
         start_num, offset = 0, 0.0
         custom = c.record_cmd_override.strip()
-        if keep_buffer and (not custom or "{ts_offset}" in custom):
+        self.mode = effective_mode(c)
+        if self.mode == "ring":
+            if keep_buffer and self.ring is not None and self.ring.last_pts is not None:
+                offset = self.ring.last_pts + 0.05      # the new stream continues the old timeline
+                self.ring.new_run()
+            else:
+                self._close_ring()
+                self._wipe(seg_dir)
+                self.ring = self._make_ring(c, seg_dir)
+        elif keep_buffer and (not custom or "{ts_offset}" in custom):
             start_num, offset = self._prepare_continuation(seg_dir)
         else:
             self._wipe(seg_dir)
@@ -938,13 +1014,81 @@ class Engine:
             lvl = FF_LEVELS.get(ffmpeg_loglevel(vars(c)), 32)
             env["FFREPORT"] = f"file={path}:level={lvl}"
             self.L.info(f"FFmpeg report file enabled: {FFMPEG_LOG_DIR}")
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, env=env, **NOWIN)
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     stdout=subprocess.PIPE if self.mode == "ring" else None, env=env, **NOWIN)
         self.L.info(f"FFmpeg started (pid {self.proc.pid})")
         threading.Thread(target=self._read_stderr, args=(self.proc,), name="ffmpeg-stderr", daemon=True).start()
+        if self.mode == "ring":
+            threading.Thread(target=self._ring_reader, args=(self.proc, self.ring), name="ring-reader",
+                             daemon=True).start()
+        rs.apply_ffmpeg(self.proc.pid, self.cfg)
         if self.audio:
             self.audio.start_pump(self.proc.stdin)
-        self.L.info(f"rolling buffer: {c.buffer_seconds}s in {nseg} slots of {SEGMENT_SECONDS}s | "
-                    f"segments {seg_dir} | clips {self.clip_dir}")
+        if self.mode == "ring":
+            r = self.ring
+            self.L.info(f"circular buffer: {c.buffer_seconds}s window, keyframe every {c.keyframe_seconds:g}s, ring "
+                        f"{r.cap / 1048576:.0f} MB in {'memory' if r.in_ram else 'a file in ' + str(seg_dir)} | "
+                        f"clips {self.clip_dir}")
+        else:
+            self.L.info(f"rolling buffer: {c.buffer_seconds}s in {nseg} slots of {SEGMENT_SECONDS}s | "
+                        f"segments {seg_dir} | clips {self.clip_dir}")
+
+    def _make_ring(self, c: SimpleNamespace, seg_dir: Path) -> ClockRing:
+        cap = ring_capacity_bytes(c)
+        in_ram = c.ring_storage == "memory"
+        if in_ram:
+            free = rs.free_ram_mb()
+            limit = c.ram_limit_mb or (int(free * 0.5) if free else 0)
+            need = cap >> 20
+            if (limit and need > limit) or (free and need > free * 0.7):
+                self.L.warning(f"the ring needs {need} MB of RAM but only {limit or free} MB may be used "
+                               f"(free {free} MB): the ring is kept on disk instead")
+                in_ram = False
+        return ClockRing(None if in_ram else seg_dir / "ring.ts", cap, float(c.buffer_seconds), in_ram)
+
+    def _close_ring(self) -> None:
+        r, self.ring = self.ring, None
+        if r is not None:
+            try:
+                r.close()
+            except Exception:
+                self.L.exception("closing the ring failed")
+
+    def _ring_reader(self, proc: subprocess.Popen, ring: ClockRing) -> None:
+        """FFmpeg's stdout (one MPEG-TS stream) -> whole 188-byte packets -> the ring, in small chunks so the
+        ring advances continuously, like the hand of a clock."""
+        pend, acc, t_last = bytearray(), bytearray(), time.monotonic()
+        synced = False
+        try:
+            while True:
+                data = proc.stdout.read1(1 << 16)
+                if not data:
+                    break
+                pend += data
+                if not synced:
+                    i = pend.find(b"\x47")
+                    while i >= 0 and len(pend) > i + 188 and pend[i + 188] != 0x47:
+                        i = pend.find(b"\x47", i + 1)
+                    if i < 0 or len(pend) <= i + 188:
+                        continue
+                    del pend[:i]
+                    synced = True
+                n = len(pend) // 188 * 188
+                if n:
+                    acc += pend[:n]
+                    del pend[:n]
+                now = time.monotonic()
+                if len(acc) >= 32768 or (acc and now - t_last >= 0.04):
+                    ring.feed(bytes(acc))
+                    acc.clear()
+                    t_last = now
+            if acc:
+                ring.feed(bytes(acc))
+        except (ValueError, OSError) as e:
+            self.L.trace(f"ring reader ended: {type(e).__name__}: {e}")
+        except Exception:
+            self.L.exception("ring reader failed")
+        self.L.trace(f"ring reader finished (pid {proc.pid})")
 
     def _kill_process(self) -> None:
         if self.audio:
@@ -983,7 +1127,9 @@ class Engine:
             self.tail.append(line)
             if proc is self.proc and any(w in low for w in CAPTURE_LOSS):
                 self._capture_lost.set()
-            if any(w in low for w in ERROR_WORDS):
+            if any(w in low for w in HARMLESS):
+                self.L.trace(f"[ffmpeg] {line}")                # counted in the stats line, not a warning
+            elif any(w in low for w in ERROR_WORDS):
                 self.L.error(f"[ffmpeg] {line}")
             elif any(w in low for w in WARN_WORDS) or not chatty:
                 self.L.warning(f"[ffmpeg] {line}")
@@ -1181,11 +1327,14 @@ class Engine:
         ps_ff = None
         while not stop.wait(1.0):
             try:
-                segs = sorted(seg_dir.glob(f"seg_*.{self._seg_ext()}"), key=lambda p: p.stat().st_mtime)
-                self.buffer_filled = float(min(sc.buffer_seconds, len(segs) * SEGMENT_SECONDS))
-                if segs and segs[-1].name != last_seg:
-                    last_seg = segs[-1].name
-                    self.L.trace(f"segment {last_seg} started ({len(segs)} on disk, buffer ~{self.buffer_filled:.0f}s)")
+                if self.mode == "ring" and self.ring is not None:
+                    self.buffer_filled = float(min(sc.buffer_seconds, self.ring.span()))
+                else:
+                    segs = sorted(seg_dir.glob(f"seg_*.{self._seg_ext()}"), key=lambda p: p.stat().st_mtime)
+                    self.buffer_filled = float(min(sc.buffer_seconds, len(segs) * SEGMENT_SECONDS))
+                    if segs and segs[-1].name != last_seg:
+                        last_seg = segs[-1].name
+                        self.L.trace(f"segment {last_seg} started ({len(segs)} on disk, buffer ~{self.buffer_filled:.0f}s)")
                 now = time.time()
                 st = self.stats
                 try:
@@ -1260,7 +1409,6 @@ class Engine:
         if not self.saving.acquire(blocking=False):
             self.L.warning("save requested while another save is running - ignored")
             return None
-        c = self.c
         t_start = time.time()
         try:
             if focus is None and self.focus_provider:
@@ -1271,96 +1419,159 @@ class Engine:
             if focus:
                 self.L.info(f"clip attributed to: {focus.get('process', '?')} - '{focus.get('title', '')}' "
                             f"(fullscreen={focus.get('fullscreen')})")
-            seg_dir = self._s_seg_dir or self.seg_dir
-            ext, fmt = self._seg_ext(), (self._sc or c).segment_format.strip().lower()
-            byte_join = fmt in ff.BYTE_CONCAT
-            if byte_join:
-                segs = sorted(seg_dir.glob(f"seg_*.{ext}"), key=lambda p: p.stat().st_mtime)
-            else:                                     # skip the segment that is still being written, fix the order
-                segs, _unfinished = order_segments(c.ffprobe_path, list(seg_dir.glob(f"seg_*.{ext}")))
-            want = seconds or c.save_seconds or c.buffer_seconds
-            segs = segs[-(int(want) // SEGMENT_SECONDS + 1):]
-            if not segs:
-                self.L.warning("save requested but the buffer is empty")
-                return None
-            self.L.info(f"saving clip: {len(segs)} segments (~{len(segs) * SEGMENT_SECONDS}s, "
-                        f"{'byte join' if byte_join else 'concat demuxer'})")
-            stamp = datetime.now().strftime('%H%M%S%f')
-            joined = seg_dir / f"_join_{stamp}.{ext if byte_join else 'txt'}"
-            input_opts: list[str] = []
-            try:
-                skipped = 0
-                if byte_join:
-                    with open(joined, "wb") as out:
-                        for s in segs:
-                            try:
-                                with open(s, "rb") as f:
-                                    shutil.copyfileobj(f, out, 1 << 20)
-                            except OSError as e:
-                                skipped += 1
-                                self.L.warning(f"could not read {s.name}: {e}")
-                else:
-                    joined.write_text("".join("file '" + str(s).replace("\\", "/").replace("'", "'\\''") + "'\n"
-                                              for s in segs), encoding="utf-8")
-                    input_opts = ["-f", "concat", "-safe", "0"]
-                if skipped:
-                    self.L.warning(f"{skipped} segment(s) skipped while joining")
-                self.clip_dir.mkdir(parents=True, exist_ok=True)
-                name = expand_clip_name(c.filename_template, focus, True, bool(c.filename_include_window))
-                target = clip_target(self.clip_dir, name, c.container)
-
-                trim: list[str] = []
-                dur = None
+            if self.on_save_start:
                 try:
-                    pr = subprocess.run([c.ffprobe_path, "-v", "error", *input_opts, "-show_entries",
-                                         "format=duration", "-of", "csv=p=0", "-i", str(joined)],
-                                        capture_output=True, text=True, timeout=30, **NOWIN)
-                    dur = float(pr.stdout.strip())
-                    if byte_join and dur > 1.0:   # the newest segment is half written: trim the last 0.1 s
-                        trim = ["-t", f"{dur - 0.1:.3f}"]
-                except Exception as e:
-                    self.L.warning(f"could not measure the joined buffer ({e}); not trimming")
-                meta: list[str] = []
-                if c.embed_metadata and focus:
-                    prog, title = focus.get("process", ""), focus.get("title", "")
-                    meta = ["-metadata", f"title={title or prog or 'Instant Replay clip'}",
-                            "-metadata", f"comment=Program: {prog} | Window: {title} | Saved: "
-                                         f"{datetime.now():%Y-%m-%d %H:%M:%S}",
-                            "-metadata", "encoder=Instant Replay"]
-                cmd = save_argv(self.cfg, joined, target, trim, meta, input_opts)
-                self.L.trace("save command: " + ff.join_cmdline(cmd))
-                r = subprocess.run(cmd, capture_output=True, text=True, **NOWIN)
-                if r.returncode != 0:
-                    self.L.error(f"saving failed (ffmpeg code {r.returncode}): {r.stderr.strip()}")
-                    return None
-                length = (dur - (0.1 if byte_join else 0.0)) if dur else len(segs) * SEGMENT_SECONDS
-                self.L.info(f"clip saved: {target} ({length:.1f}s, {target.stat().st_size / 1e6:.1f} MB, "
-                            f"took {time.time() - t_start:.2f}s)")
-                clip_meta_set(target.name, {"process": (focus or {}).get("process", ""),
-                                            "title": (focus or {}).get("title", ""),
-                                            "saved": datetime.now().isoformat(timespec="seconds"),
-                                            "seconds": round(length, 1)})
-                if c.clip_retention_count or c.clip_retention_gb:
-                    apply_retention(self.clip_dir, c.clip_retention_count, c.clip_retention_gb)
-                if c.notify_sound:
-                    try:
-                        import winsound
-                        winsound.Beep(1000, 150)
-                    except Exception:
-                        pass
-                if self.on_clip:
-                    try:
-                        self.on_clip(target, length)
-                    except Exception:
-                        self.L.exception("on_clip callback failed")
-                return target
-            finally:
-                joined.unlink(missing_ok=True)
+                    self.on_save_start()
+                except Exception:
+                    self.L.exception("on_save_start callback failed")
+            if self.mode == "ring" and self.ring is not None:
+                return self._save_ring(seconds, focus, t_start)
+            return self._save_segments(seconds, focus, t_start)
         except Exception:
             self.L.exception("saving the clip failed")
             return None
         finally:
             self.saving.release()
+
+    # ---- shared pieces of a save -------------------------------------------------------------------
+    def _clip_meta_args(self, focus: dict | None) -> list[str]:
+        c = self.c
+        if not (c.embed_metadata and focus):
+            return []
+        prog, title = focus.get("process", ""), focus.get("title", "")
+        return ["-metadata", f"title={title or prog or 'Instant Replay clip'}",
+                "-metadata", f"comment=Program: {prog} | Window: {title} | Saved: {datetime.now():%Y-%m-%d %H:%M:%S}",
+                "-metadata", "encoder=Instant Replay"]
+
+    def _new_clip_path(self, focus: dict | None) -> Path:
+        c = self.c
+        self.clip_dir.mkdir(parents=True, exist_ok=True)
+        name = expand_clip_name(c.filename_template, focus, True, bool(c.filename_include_window))
+        return clip_target(self.clip_dir, name, c.container)
+
+    def _finish_clip(self, target: Path, length: float, focus: dict | None, t_start: float) -> Path:
+        c = self.c
+        self.L.info(f"clip saved: {target} ({length:.1f}s, {target.stat().st_size / 1e6:.1f} MB, "
+                    f"took {time.time() - t_start:.2f}s)")
+        clip_meta_set(target.name, {"process": (focus or {}).get("process", ""),
+                                    "title": (focus or {}).get("title", ""),
+                                    "saved": datetime.now().isoformat(timespec="seconds"),
+                                    "seconds": round(length, 1)})
+        if c.clip_retention_count or c.clip_retention_gb:
+            apply_retention(self.clip_dir, c.clip_retention_count, c.clip_retention_gb)
+        if c.notify_sound:
+            try:
+                import winsound
+                winsound.Beep(1000, 150)
+            except Exception:
+                pass
+        if self.on_clip:
+            try:
+                self.on_clip(target, length)
+            except Exception:
+                self.L.exception("on_clip callback failed")
+        return target
+
+    # ---- ring: stream the circular buffer straight into FFmpeg ----------------------------------------
+    def _save_ring(self, seconds: int | None, focus: dict | None, t_start: float) -> Path | None:
+        c, ring = self.c, self.ring
+        want = seconds or c.save_seconds or c.buffer_seconds
+        snap = ring.snapshot(want)
+        if snap is None:
+            self.L.warning("save requested but the buffer has no keyframe yet (recording just started?)")
+            return None
+        target = self._new_clip_path(focus)
+        proc = None
+        try:
+            self.L.info(f"saving clip: {snap.seconds:.1f}s from the circular buffer ({snap.total / 1e6:.0f} MB, "
+                        f"read straight into FFmpeg)")
+            opts = ["-f", "mpegts", "-probesize", "2000000", "-analyzeduration", "1000000"]
+            cmd = save_argv(self.cfg, Path("pipe:0"), target, [], self._clip_meta_args(focus), opts)
+            self.L.trace("save command: " + ff.join_cmdline(cmd))
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                    **NOWIN)
+            err: list[str] = []
+            te = threading.Thread(target=lambda: err.append(proc.stderr.read().decode("utf-8", "replace")),
+                                  name="save-stderr", daemon=True)
+            te.start()
+            limit = max(90.0, snap.total / 2e6)                      # a stuck FFmpeg can never hold the save lock
+            killer = threading.Timer(limit, proc.kill)
+            killer.start()
+            try:
+                for block in ring.read_snapshot(snap):
+                    try:
+                        proc.stdin.write(block)
+                    except (BrokenPipeError, OSError):
+                        break
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+                rc = proc.wait()
+            finally:
+                killer.cancel()
+            te.join(3)
+            if rc != 0 or not target.exists() or target.stat().st_size == 0:
+                self.L.error(f"saving failed (ffmpeg code {rc}): {(err[0] if err else '').strip()[-600:]}")
+                target.unlink(missing_ok=True)
+                return None
+            return self._finish_clip(target, snap.seconds, focus, t_start)
+        finally:
+            ring.release()
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+
+    # ---- classic segment files (buffer_mode = segments) -----------------------------------------------
+    def _save_segments(self, seconds: int | None, focus: dict | None, t_start: float) -> Path | None:
+        c = self.c
+        seg_dir = self._s_seg_dir or self.seg_dir
+        ext, fmt = self._seg_ext(), seg_format(self._sc or c).lower()
+        byte_join = fmt in ff.BYTE_CONCAT
+        files = list(seg_dir.glob(f"seg_*.{ext}"))
+        if byte_join:
+            segs = sorted(files, key=lambda p: p.stat().st_mtime)
+        else:                                         # numbers give the order; the newest file is still being written
+            order, _head = chronological_segments(files, self._s_nseg or self.nseg)
+            segs = order[:-1]
+        want = seconds or c.save_seconds or c.buffer_seconds
+        segs = segs[-(int(want) // SEGMENT_SECONDS + 1):]
+        if not segs:
+            self.L.warning("save requested but the buffer is empty")
+            return None
+        self.L.info(f"saving clip: {len(segs)} segments (~{len(segs) * SEGMENT_SECONDS}s, "
+                    f"{'byte join' if byte_join else 'concat demuxer'})")
+        joined = seg_dir / f"_join_{datetime.now().strftime('%H%M%S%f')}.{ext if byte_join else 'txt'}"
+        input_opts: list[str] = []
+        target = self._new_clip_path(focus)
+        try:
+            if byte_join:
+                with open(joined, "wb") as out:
+                    for sf in segs:
+                        try:
+                            with open(sf, "rb") as f:
+                                shutil.copyfileobj(f, out, 1 << 20)
+                        except OSError as e:
+                            self.L.warning(f"could not read {sf.name}: {e}")
+            else:
+                joined.write_text("".join("file '" + str(sf).replace("\\", "/").replace("'", "'\\''") + "'\n"
+                                          for sf in segs), encoding="utf-8")
+                input_opts = ["-f", "concat", "-safe", "0"]
+            cmd = save_argv(self.cfg, joined, target, [], self._clip_meta_args(focus), input_opts)
+            self.L.trace("save command: " + ff.join_cmdline(cmd))
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                   timeout=max(120.0, len(segs) * 4.0), **NOWIN)
+            except subprocess.TimeoutExpired:
+                self.L.error("saving failed: FFmpeg did not finish in time and was stopped")
+                target.unlink(missing_ok=True)
+                return None
+            if r.returncode != 0:
+                self.L.error(f"saving failed (ffmpeg code {r.returncode}): {r.stderr.strip()[-600:]}")
+                target.unlink(missing_ok=True)
+                return None
+            return self._finish_clip(target, float(len(segs) * SEGMENT_SECONDS), focus, t_start)
+        finally:
+            joined.unlink(missing_ok=True)
 
 
 # ===========================================================================
@@ -1371,7 +1582,7 @@ def codec_test(cfg: dict[str, Any], kind: str) -> dict[str, Any]:
     """Really encode ~1.5 s with the CURRENT settings and read the result back with ffprobe.
     kind: video | audio | segment. See pyir_ffmpeg.test_codec for the result layout."""
     c = SimpleNamespace(**cfg)
-    fmt = (cfg["segment_format"] or "mpegts").strip()
+    fmt = seg_format(cfg)
     has_audio = cfg["audio_source"] != "none"
     aenc = audio_codec_name(c) if has_audio else ""
     rate, chans = cfg["audio_sample_rate"], cfg["audio_channels"]

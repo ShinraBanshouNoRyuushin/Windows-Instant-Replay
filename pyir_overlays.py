@@ -16,6 +16,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import hashlib
+import subprocess
+import threading
+import time
 from PySide6.QtCore import (QEasingCurve, QObject, QParallelAnimationGroup, QPoint, QPropertyAnimation,
                             QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QImage, QPainter, QPixmap
@@ -23,6 +27,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFram
                                QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QSlider, QStackedWidget, QStyle, QVBoxLayout, QWidget)
 
+import os
 import pyir_core as core
 import pyir_win as win
 from pyir_log import hub
@@ -325,6 +330,7 @@ class Dashboard(NoActivateMixin, QWidget):
     """Full-screen clip browser with an in-app player."""
     opened = Signal(bool)            # safe (never takes focus) mode?
     closed = Signal()
+    preview_done = Signal(str, str)  # clip path, compatible preview copy ('' = failed)
 
     def __init__(self, get_cfg, get_clip_dir) -> None:
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -337,8 +343,15 @@ class Dashboard(NoActivateMixin, QWidget):
         self._signature: tuple = ()
         self._sigs = ThumbSignals()
         self._sigs.ready.connect(self._set_thumb)
+        self.preview_done.connect(self._on_preview)
+        self._attempt = 0
+        self._handled = -1
+        self._qfile = None
+        self._watch = QTimer(self)                          # a player that neither plays nor reports an error
+        self._watch.setSingleShot(True)
+        self._watch.timeout.connect(lambda: self._on_error("no response", "within 8 s"))
         self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(2)
+        self._pool.setMaxThreadCount(int(get_cfg()["background_threads"]))
         self._tsize = THUMB_SIZES["medium"]
         self._placeholder = self._make_placeholder(self._tsize)
         self._player = self._audio = self._video = None
@@ -700,6 +713,7 @@ class Dashboard(NoActivateMixin, QWidget):
         self._player.positionChanged.connect(self._on_pos)
         self._player.durationChanged.connect(lambda d: self.pos.setRange(0, int(d)))
         self._player.errorOccurred.connect(self._on_error)
+        self._player.mediaStatusChanged.connect(self._on_status)
         self._player.playbackStateChanged.connect(
             lambda s: self.btn_play.setText("Pause" if s == QMediaPlayer.PlaybackState.PlayingState else "Play"))
         return True
@@ -707,21 +721,134 @@ class Dashboard(NoActivateMixin, QWidget):
     def play(self, path: Path) -> None:
         L.info(f"play clip: {path}")
         self._current = path
+        self._attempt = 0
         if not self._ensure_player():
             open_path(path)
             return
         self.play_title.setText(path.name)
-        self._player.setSource(QUrl.fromLocalFile(str(path)))
         self.stack.setCurrentIndex(1)
+        self._open_source(path, 0)
+
+    def _open_source(self, path: Path, attempt: int, preview: Path | None = None) -> None:
+        """attempt 0: let Qt open the file; 1: hand Qt the open file as a stream (bypasses FFmpeg's own file
+        handling: odd paths, sharing problems); 2: a compatible preview copy made by our FFmpeg."""
+        self._attempt, self._handled = attempt, -1
+        self._watch.start(8000)
+        self._player.stop()
+        if attempt == 1:
+            from PySide6.QtCore import QFile, QIODevice
+            f = QFile(str(path))
+            if not f.open(QIODevice.OpenModeFlag.ReadOnly):
+                L.error(f"stream retry: cannot open {path}: {f.errorString()}")
+                self._open_source(path, 2)
+                return
+            self._qfile = f                                   # must stay alive while playing
+            self._player.setSourceDevice(f, QUrl.fromLocalFile(str(path)))
+        elif attempt == 2:
+            src = preview or self._preview_path(path)
+            self.play_title.setText(f"{path.name}  -  preparing a compatible preview …")
+            threading.Thread(target=self._make_preview, args=(path, src), name="preview-copy", daemon=True).start()
+            return
+        elif attempt == 3:
+            self._player.setSource(QUrl.fromLocalFile(str(preview)))
+        else:
+            self._qfile = None
+            self._player.setSource(QUrl.fromLocalFile(str(path)))
         self._player.play()
 
+    # ---- preview copy: video copied, audio to AAC (fixes odd audio such as PCM in mp4) -------------------
+    def _preview_path(self, path: Path) -> Path:
+        key = f"{path.resolve()}|{path.stat().st_size}|{int(path.stat().st_mtime)}"
+        return core.THUMB_DIR / ("preview_" + hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:16] + ".mp4")
+
+    def _make_preview(self, src: Path, out: Path) -> None:
+        cfg = dict(self.get_cfg())
+        try:
+            core.THUMB_DIR.mkdir(parents=True, exist_ok=True)
+            if out.exists() and out.stat().st_size > 0:
+                self.preview_done.emit(str(src), str(out))
+                return
+            t0 = time.time()
+            cmd = [cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-map", "0:v:0",
+                   "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(out)]
+            r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, **core.NOWIN)
+            if r.returncode == 0 and out.exists() and out.stat().st_size > 0:
+                L.info(f"preview copy made in {time.time() - t0:.1f}s: {out.name}")
+                for old in sorted(core.THUMB_DIR.glob("preview_*.mp4"), key=lambda p: p.stat().st_mtime)[:-4]:
+                    old.unlink(missing_ok=True)               # keep only the newest few
+                self.preview_done.emit(str(src), str(out))
+                return
+            L.error(f"preview copy failed (code {r.returncode}): {r.stderr.strip()[-300:]}")
+        except Exception:
+            L.exception("preview copy crashed")
+        out.unlink(missing_ok=True)
+        self.preview_done.emit(str(src), "")
+
+    @Slot(str, str)
+    def _on_preview(self, src: str, preview: str) -> None:
+        if self._current is None or str(self._current) != src or self.stack.currentIndex() != 1:
+            return
+        if preview:
+            self.play_title.setText(f"{Path(src).name}  (compatible preview)")
+            self._open_source(Path(src), 3, Path(preview))
+        else:
+            self._give_up()
+
+    def _diagnose(self, path: Path, err, msg: str) -> None:
+        """One line per fact in the log, so a failure can be understood from pyir.log alone."""
+        cfg = dict(self.get_cfg())
+        try:
+            from PySide6 import __version__ as pyside_version
+        except Exception:
+            pyside_version = "?"
+        L.error(f"player error ({'url' if self._attempt == 0 else 'stream' if self._attempt == 1 else 'preview'}): "
+                f"{err} {msg} | PySide6 {pyside_version} | backend env {os.environ.get('QT_MEDIA_BACKEND', 'auto')}")
+        if self._attempt != 0:
+            return
+        try:
+            st = path.stat()
+            r = subprocess.run([cfg["ffprobe_path"], "-v", "error", "-show_entries",
+                                "format=format_name,duration:stream=codec_type,codec_name,profile,width,height,"
+                                "sample_rate,channels,codec_tag_string", "-of", "compact=p=0", str(path)],
+                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, **core.NOWIN)
+            L.error(f"clip facts: {st.st_size} bytes, path length {len(str(path))} | "
+                    + " ; ".join(r.stdout.split()) + (f" | ffprobe: {r.stderr.strip()[:200]}" if r.returncode else ""))
+        except Exception as e:
+            L.error(f"clip facts unavailable: {e}")
+
+    def _on_status(self, status) -> None:
+        from PySide6.QtMultimedia import QMediaPlayer
+        S = QMediaPlayer.MediaStatus
+        if status in (S.LoadedMedia, S.BufferedMedia, S.BufferingMedia, S.StalledMedia, S.EndOfMedia):
+            self._watch.stop()
+        elif status == S.InvalidMedia:
+            self._on_error("InvalidMedia", "")
+
     def _on_error(self, err, msg: str = "") -> None:
-        L.error(f"player error: {err} {msg}")
-        if self._player is not None and self.stack.currentIndex() == 1:
-            src = self._player.source().toLocalFile()
+        path = self._current
+        if path is None or self.stack.currentIndex() != 1 or self._handled == self._attempt:
+            return
+        self._handled = self._attempt
+        self._watch.stop()
+        threading.Thread(target=self._diagnose, args=(path, err, msg), daemon=True).start() if self._attempt == 0 \
+            else L.error(f"player error again (attempt {self._attempt}): {err} {msg}")
+        if self._attempt in (0, 1):
+            QTimer.singleShot(0, lambda: self._open_source(path, self._attempt + 1))
+        else:
+            self._give_up()
+
+    def _give_up(self) -> None:
+        path = self._current
+        self._watch.stop()
+        self._player.stop()
+        if path is None:
+            return
+        if self.get_cfg()["dashboard_external_fallback"]:
+            L.warning(f"clip cannot be played inside the dashboard even after retries; opening it in the default player")
             self.back_to_grid()
-            if src:
-                open_path(src)
+            open_path(path)
+        else:
+            self.play_title.setText(f"{path.name}  -  cannot be played here (see the log)")
 
     def _on_pos(self, ms: int) -> None:
         if not self.pos.dragging:
@@ -754,5 +881,6 @@ class Dashboard(NoActivateMixin, QWidget):
             self._player.setSource(QUrl())
 
     def back_to_grid(self) -> None:
+        self._watch.stop()
         self._stop_player()
         self.stack.setCurrentIndex(0)

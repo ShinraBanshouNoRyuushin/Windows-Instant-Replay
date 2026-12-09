@@ -38,6 +38,8 @@ NOTIFIER_POSITIONS = ("top-left", "top-right", "bottom-left", "bottom-right", "c
 FFMPEG_LOGLEVELS = ("auto", "quiet", "panic", "fatal", "error", "warning", "info", "verbose",
                     "debug", "trace")
 HEX = r"#[0-9a-fA-F]{6}"
+PRIORITIES = ("idle", "below_normal", "normal", "above_normal", "high")
+FFMPEG_PACKAGES = ("auto", "essentials", "full", "gpl", "lgpl")
 
 SETTINGS: list[Setting] = [
     # ---- FFmpeg location / general -------------------------------------------
@@ -46,6 +48,11 @@ SETTINGS: list[Setting] = [
     Setting("ffmpeg_dir", "", "folder that contains ffmpeg and ffprobe (source = custom)", "general"),
     Setting("ffmpeg_channel", "stable", "which FFmpeg to download / update to: stable = newest release, "
             "master = newest git build (newest features, less tested)", "general", choices=("stable", "master")),
+    Setting("ffmpeg_package", "auto", "which FFmpeg package to download: auto (best for the channel), essentials "
+            "(small, gyan.dev), full (everything, gyan.dev), gpl (BtbN, all codecs) or lgpl (BtbN, no GPL "
+            "codecs such as x264 / x265)", "general", choices=FFMPEG_PACKAGES),
+    Setting("ffmpeg_connections", 8, "parallel connections used to download FFmpeg (more = faster on a fast "
+            "line, but servers may throttle or refuse too many)", "general", minimum=1, maximum=32),
     Setting("ffmpeg_check_updates", True, "check at start whether a newer FFmpeg is out (it is never replaced "
             "without asking)", "general"),
     Setting("loglevel", "auto", "FFmpeg's own log level (auto = info while logging at TRACE, otherwise "
@@ -67,6 +74,17 @@ SETTINGS: list[Setting] = [
             "clip file name, no extension. strftime codes and {process} / {window} (the program that "
             "had the focus when you saved) are allowed", "output"),
     Setting("container", "mp4", "clip container", "output", choices=("mp4", "mkv")),
+    Setting("buffer_mode", "ring", "rolling buffer: ring = one continuous circular buffer that lets the oldest "
+            "data go bit by bit, never in 5-second jumps (recommended, MPEG-TS); segments = classic segment "
+            "files (needed for other containers)", "output", choices=("ring", "segments")),
+    Setting("ring_storage", "disk", "ring mode: keep the ring in a file on disk, or in memory (RAM): no disk "
+            "writes while recording and clips are read from memory", "output", choices=("disk", "memory")),
+    Setting("ring_size_mb", 0, "ring mode: size of the ring in MB (0 = automatic, about 1.5 x the data of the "
+            "buffer length). Too small and the oldest data is dropped early", "output", minimum=0, maximum=65536),
+    Setting("clip_faststart", False, "mp4 clips: move the index to the front so the clip can be streamed "
+            "(rewrites the whole file: adds seconds to every save)", "output"),
+    Setting("clip_audio", "keep", "audio in saved clips: keep = as recorded (PCM stays lossless), aac = convert "
+            "to AAC 320k (plays everywhere, a little slower)", "output", choices=("keep", "aac")),
     Setting("segment_format", "mpegts", "container (muxer) of the rolling-buffer segments: mpegts is the safe "
             "default; any other FFmpeg muxer can be typed in and is joined with the concat demuxer", "output"),
     Setting("filename_include_window", True, "also append the focused window's title to the clip name "
@@ -96,6 +114,9 @@ SETTINGS: list[Setting] = [
     Setting("fps", 60, "capture and encode frame rate", "video", minimum=1, maximum=240),
     Setting("resolution", "native", 'output size: "native" or WxH such as 1920x1080 '
             "(scaling runs on the CPU)", "video"),
+    Setting("keyframe_seconds", 2.0, "ring mode: seconds between keyframes. A clip always starts on a keyframe, "
+            "so this is the most the ring keeps beyond the buffer length (smaller = tighter start)", "video",
+            minimum=0.5, maximum=10.0),
     Setting("capture_retry", True, "when the screen capture is lost (fullscreen game starts, resolution "
             "change, UAC prompt ...) restart it automatically and keep the buffer", "video"),
     Setting("capture_retry_max", 0, "give up after N failed restarts in a row (0 = never give up)",
@@ -151,6 +172,25 @@ SETTINGS: list[Setting] = [
     Setting("start_with_windows", False, "start the app when you sign in to Windows", "system"),
     Setting("tray_notifications", True, "show tray balloon messages (errors, still-running hint)",
             "system"),
+    # ---- resources ---------------------------------------------------------------
+    Setting("proc_priority", "normal", "CPU priority of this program", "resources", choices=PRIORITIES),
+    Setting("ffmpeg_priority", "normal", "CPU priority of the recording FFmpeg", "resources", choices=PRIORITIES),
+    Setting("cpu_affinity", "", "CPU cores this program may use, e.g. 0-3 or 0,2,4-5 (empty = all)", "resources"),
+    Setting("ffmpeg_affinity", "", "CPU cores the recording FFmpeg may use, e.g. 6-7 (empty = all)", "resources"),
+    Setting("encoder_threads", 0, "threads for the video encoder (0 = automatic)", "resources",
+            minimum=0, maximum=64),
+    Setting("filter_threads", 0, "threads for FFmpeg's video filters (0 = automatic)", "resources",
+            minimum=0, maximum=64),
+    Setting("background_threads", 2, "worker threads for thumbnails and file work", "resources",
+            minimum=1, maximum=8),
+    Setting("low_io_priority", False, "low disk-I/O priority for this program (the game keeps first access "
+            "to the disk)", "resources"),
+    Setting("ram_limit_mb", 0, "maximum RAM the memory ring may use (0 = no limit); a larger ring falls back "
+            "to disk", "resources", minimum=0, maximum=262144),
+    Setting("gpu_encoder_index", -1, "NVENC only: which GPU encodes (-1 = automatic)", "resources",
+            minimum=-1, maximum=15),
+    Setting("trim_memory_in_tray", False, "release this program's working memory while it is hidden in the "
+            "tray", "resources"),
     # ---- logging ---------------------------------------------------------------
     Setting("log_level", "INFO", "logging level written to the log file and shown in the app "
             "(changing it discards the current log)", "logging", choices=LEVEL_NAMES),
@@ -167,6 +207,8 @@ SETTINGS: list[Setting] = [
             "was written", "logging", minimum=1, maximum=60),
     # ---- dashboard overlay -------------------------------------------------------
     Setting("toggle_hotkey", "f8", "hotkey that turns recording on / off", "system"),
+    Setting("save_popup_start", True, "show a 'Saving clip' pop-up the moment the save hotkey is pressed",
+            "notifier"),
     Setting("toggle_popup", True, "show a pop-up when recording is turned on or off", "notifier"),
     Setting("toggle_popup_duration", 2.0, "seconds the on / off pop-up stays visible", "notifier",
             minimum=0.5, maximum=15.0),
@@ -189,6 +231,11 @@ SETTINGS: list[Setting] = [
     Setting("dashboard_sort", "newest", "default sort order", "dashboard",
             choices=("newest", "oldest", "largest")),
     Setting("dashboard_volume", 70, "initial player volume (%)", "dashboard", minimum=0, maximum=100),
+    Setting("player_backend", "auto", "video player used inside the dashboard: auto = Qt default, ffmpeg = Qt's "
+            "FFmpeg backend, windows = Windows Media Foundation (needs a restart)", "dashboard",
+            choices=("auto", "ffmpeg", "windows")),
+    Setting("dashboard_external_fallback", True, "when a clip cannot be played in the dashboard even after the "
+            "automatic retries, open it in the default player", "dashboard"),
     Setting("dashboard_capture_keys", True, "while the dashboard is open over a fullscreen game, use "
             "Esc / arrows / Enter / Space globally (the game does not receive them)", "dashboard"),
     Setting("overlay_fullscreen_mode", "show", "overlays over an exclusive-fullscreen game: show them "
@@ -246,7 +293,8 @@ RESTART_KEYS = frozenset({
     "preset", "tune", "profile", "zero_copy", "extra_video_args", "audio_source", "audio_device",
     "follow_default_audio", "audio_follow_interval", "dshow_device", "audio_codec", "audio_bitrate",
     "audio_sample_rate", "audio_channels", "audio_gain_db", "audio_offset_ms", "extra_audio_args",
-    "record_cmd_override", "segment_format", "capture_retry", "capture_retry_max", "capture_stall_seconds",
+    "record_cmd_override", "segment_format", "buffer_mode", "ring_storage", "ring_size_mb", "keyframe_seconds",
+    "encoder_threads", "filter_threads", "gpu_encoder_index", "ram_limit_mb", "capture_retry", "capture_retry_max", "capture_stall_seconds",
 })
 
 
@@ -328,6 +376,26 @@ def parse_process_list(text: str) -> list[str]:
     return [p for p in dict.fromkeys(items) if p]
 
 
+def parse_cpu_list(text: str, limit: int | None = None) -> list[int]:
+    """'0-3,6' -> [0,1,2,3,6]. Raises ValueError. limit = number of cores (indexes must be below it)."""
+    out: list[int] = []
+    for part in re.split(r"[,;\s]+", (text or "").strip()):
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+        if not m:
+            raise ValueError(f"'{part}' is not a core number or range like 0-3")
+        a = int(m.group(1))
+        b = int(m.group(2)) if m.group(2) else a
+        if b < a:
+            raise ValueError(f"range '{part}' runs backwards")
+        out += range(a, b + 1)
+    out = sorted(set(out))
+    if limit is not None and out and out[-1] >= limit:
+        raise ValueError(f"core {out[-1]} does not exist (this PC has {limit} logical cores: 0-{limit - 1})")
+    return out
+
+
 def parse_bitrate(text: str) -> float | None:
     m = re.fullmatch(r"\s*([\d.]+)\s*([kKmM]?)\s*", str(text))
     if not m:
@@ -368,6 +436,12 @@ def validate_all(cfg: dict[str, Any]) -> list[str]:
     for k in ("video_bitrate", "audio_bitrate", "max_bitrate"):
         if cfg[k] and parse_bitrate(cfg[k]) is None:
             problems.append(f"{k.replace('_', ' ')} '{cfg[k]}' is not a bitrate (examples: 12M, 8000k)")
+    n_cpu = os.cpu_count() or None
+    for k in ("cpu_affinity", "ffmpeg_affinity"):
+        try:
+            parse_cpu_list(cfg[k], n_cpu)
+        except ValueError as e:
+            problems.append(f"{k.replace('_', ' ')}: {e}")
     if cfg["capture"] == "gfxcapture" and cfg["capture_window"] and "." not in cfg["capture_window"]:
         problems.append("capture window should be a program name such as cs2.exe")
     return problems

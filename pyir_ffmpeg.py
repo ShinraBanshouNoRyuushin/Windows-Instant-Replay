@@ -28,10 +28,59 @@ from pathlib import Path
 from typing import Any, Callable
 
 from pyir_log import hub
-from pyir_paths import ESSENTIALS_DIR, NOWIN
+from pyir_paths import APP_DIR, ESSENTIALS_DIR, NOWIN
 
 L = hub.logger("ffmpeg")
 EXE = ".exe" if os.name == "nt" else ""
+
+# ---------------------------------------------------------------------------
+# facts about the installed FFmpeg, cached on disk (keyed by path + size + date): starting a 200 MB ffmpeg.exe
+# only to read its version or encoder list costs a second each time, so it is done once per FFmpeg build
+# ---------------------------------------------------------------------------
+CACHE_PATH = APP_DIR / "pyir_ffmpeg_cache.json"
+_cache_lock = threading.Lock()
+_cache_data: dict[str, Any] | None = None
+
+
+def _cache_key(ffmpeg: str) -> str | None:
+    try:
+        st = os.stat(ffmpeg)
+        return f"{ffmpeg}|{st.st_size}|{int(st.st_mtime)}"
+    except OSError:
+        return None
+
+
+def _cache_load() -> dict[str, Any]:
+    global _cache_data
+    if _cache_data is None:
+        try:
+            _cache_data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            _cache_data = {}
+    return _cache_data
+
+
+def cache_get(ffmpeg: str, name: str) -> Any:
+    k = _cache_key(ffmpeg)
+    with _cache_lock:
+        return _cache_load().get(k, {}).get(name) if k else None
+
+
+def cache_put(ffmpeg: str, name: str, value: Any) -> None:
+    k = _cache_key(ffmpeg)
+    if not k:
+        return
+    with _cache_lock:
+        data = _cache_load()
+        for old in [x for x in data if x != k]:
+            del data[old]                                    # only the current FFmpeg build is remembered
+        data.setdefault(k, {})[name] = value
+        try:
+            tmp = CACHE_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            os.replace(tmp, CACHE_PATH)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -75,6 +124,16 @@ def resolve_tools(source: str, custom_dir: str = "") -> dict[str, Any]:
 
 
 def version(ffmpeg: str) -> str:
+    hit = cache_get(ffmpeg, "version")
+    if hit:
+        return hit
+    v = _version_uncached(ffmpeg)
+    if v:
+        cache_put(ffmpeg, "version", v)
+    return v
+
+
+def _version_uncached(ffmpeg: str) -> str:
     try:
         r = subprocess.run([ffmpeg, "-version"], capture_output=True, text=True, timeout=15, **NOWIN)
         first = (r.stdout or "").splitlines()[0] if r.stdout else ""
@@ -84,16 +143,21 @@ def version(ffmpeg: str) -> str:
         return ""
 
 
-_filter_cache: dict[str, str] = {}
+_filter_names: dict[str, set] = {}
 
 
 def has_filter(ffmpeg: str, name: str) -> bool:
     try:
-        if ffmpeg not in _filter_cache:
-            r = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=30, **NOWIN)
-            _filter_cache[ffmpeg] = r.stdout
-        return re.search(rf"\s{re.escape(name)}\s", _filter_cache[ffmpeg]) is not None
+        if ffmpeg not in _filter_names:
+            names = cache_get(ffmpeg, "filters")
+            if names is None:
+                r = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", timeout=30, **NOWIN)
+                names = re.findall(r"^\s[\w.]{3}\s(\S+)\s", r.stdout, re.M)
+                if names:
+                    cache_put(ffmpeg, "filters", names)
+            _filter_names[ffmpeg] = set(names)
+        return name in _filter_names[ffmpeg]
     except Exception:
         return False
 
@@ -119,6 +183,10 @@ def input_option_ok(ffmpeg: str, opt: str, value: str = "8") -> bool:
         return True                                    # ffmpeg missing: nothing to learn here
     if key in _opt_cache:
         return _opt_cache[key]
+    hit = cache_get(ffmpeg, f"opt:{opt}")
+    if hit is not None:
+        _opt_cache[key] = bool(hit)
+        return bool(hit)
     ok = True
     try:
         r = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", f"-{opt}", value, "-f", "lavfi",
@@ -133,6 +201,7 @@ def input_option_ok(ffmpeg: str, opt: str, value: str = "8") -> bool:
     except Exception as e:
         L.trace(f"option probe for -{opt} failed ({e}); assuming it is accepted")
     _opt_cache[key] = ok
+    cache_put(ffmpeg, f"opt:{opt}", ok)
     return ok
 
 
@@ -183,6 +252,11 @@ def list_encoders(ffmpeg: str) -> dict[str, list[tuple[str, str, bool]]]:
         key = (ffmpeg, 0.0)
     if key in _enc_cache:
         return _enc_cache[key]
+    hit = cache_get(ffmpeg, "encoders")
+    if hit:
+        res = {k: [tuple(x) for x in v] for k, v in hit.items()}
+        _enc_cache[key] = res
+        return res
     res: dict[str, list] = {"video": [], "audio": []}
     try:
         r = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True,
@@ -203,6 +277,8 @@ def list_encoders(ffmpeg: str) -> dict[str, list[tuple[str, str, bool]]]:
     for k in res:
         res[k].sort(key=lambda t: t[0].lower())
     _enc_cache[key] = res
+    if res["video"]:
+        cache_put(ffmpeg, "encoders", res)
     return res
 
 
@@ -254,54 +330,70 @@ def _ver_key(v: str) -> tuple:
     return tuple(int(x) for x in re.findall(r"\d+", v)[:4])
 
 
-def latest_candidates(channel: str = "stable") -> list[dict[str, Any]]:
-    """Every place the NEWEST FFmpeg for this channel can be downloaded, resolved live:
+PACKAGES = {
+    "auto": "Best available for the channel (BtbN gpl, with gyan.dev as a second source)",
+    "essentials": "gyan.dev essentials: the common encoders and libraries, smallest download (stable channel only)",
+    "full": "gyan.dev full: every library incl. extra codecs and filters (stable channel only)",
+    "gpl": "BtbN gpl static build: all codecs incl. x264 / x265, every capture filter",
+    "lgpl": "BtbN lgpl static build: no GPL-only codecs (no libx264 / libx265), hardware encoders still work",
+}
+
+
+def latest_candidates(channel: str = "stable", package: str = "auto") -> list[dict[str, Any]]:
+    """Every place the NEWEST FFmpeg for this channel and package can be downloaded, resolved live:
     BtbN (GitHub release assets, fast CDN) and gyan.dev (release builds only; its git builds are 7z)."""
     out: list[dict[str, Any]] = []
     errors: list[str] = []
+    want_btbn = package in ("auto", "gpl", "lgpl")
+    want_gyan = channel == "stable" and package in ("auto", "essentials", "full")
+    variant = "lgpl" if package == "lgpl" else "gpl"
     # ---- BtbN: rolling "latest" release lists master and the newest release branch ------------------
-    try:
-        data = json.loads(_get(GH_API_BTBN))
-        best, best_key = None, ()
-        for a in data.get("assets", []):
-            n = a.get("name", "")
-            if not n.endswith(".zip") or "win64-gpl" not in n or "shared" in n:
-                continue
-            if channel == "master":
-                if n == "ffmpeg-master-latest-win64-gpl.zip":
-                    best = a
-                    break
+    if want_btbn:
+        try:
+            data = json.loads(_get(GH_API_BTBN))
+            best, best_key = None, ()
+            for a in data.get("assets", []):
+                n = a.get("name", "")
+                if not n.endswith(".zip") or f"win64-{variant}" not in n or "shared" in n:
+                    continue
+                if channel == "master":
+                    if n == f"ffmpeg-master-latest-win64-{variant}.zip":
+                        best = a
+                        break
+                else:
+                    m = re.fullmatch(rf"ffmpeg-n(\d+(?:\.\d+)+)-latest-win64-{variant}-(\d+(?:\.\d+)+)\.zip", n)
+                    if m and _ver_key(m.group(1)) > best_key:
+                        best, best_key = a, _ver_key(m.group(1))
+            if best:
+                dg = str(best.get("digest") or "")
+                out.append({"name": f"BtbN {variant} {channel} ({best['name']})", "source": "btbn", "channel": channel,
+                            "url": best["browser_download_url"], "size": int(best.get("size") or 0),
+                            "sha256": dg.split(":", 1)[1] if dg.startswith("sha256:") else "",
+                            "sha_url": "", "published": best.get("updated_at", ""), "package": package,
+                            "version": best["name"]})
             else:
-                m = re.fullmatch(r"ffmpeg-n(\d+(?:\.\d+)+)-latest-win64-gpl-(\d+(?:\.\d+)+)\.zip", n)
-                if m and _ver_key(m.group(1)) > best_key:
-                    best, best_key = a, _ver_key(m.group(1))
-        if best:
-            dg = str(best.get("digest") or "")
-            out.append({"name": f"BtbN {channel} ({best['name']})", "source": "btbn", "channel": channel,
-                        "url": best["browser_download_url"], "size": int(best.get("size") or 0),
-                        "sha256": dg.split(":", 1)[1] if dg.startswith("sha256:") else "",
-                        "sha_url": "", "published": best.get("updated_at", ""),
-                        "version": best["name"]})
-        else:
-            errors.append("BtbN: no matching asset in the latest release")
-    except Exception as e:
-        errors.append(f"BtbN API: {type(e).__name__}: {e}")
-        if channel == "master":                        # fixed URL still works when the API is blocked
-            out.append({"name": "BtbN master (direct link)", "source": "btbn", "channel": channel,
-                        "url": BTBN_MASTER_URL, "size": 0, "sha256": "", "sha_url": "", "published": "",
-                        "version": "ffmpeg-master-latest-win64-gpl.zip"})
+                errors.append(f"BtbN: no {variant} asset in the latest release")
+        except Exception as e:
+            errors.append(f"BtbN API: {type(e).__name__}: {e}")
+            if channel == "master" and variant == "gpl":      # fixed URL still works when the API is blocked
+                out.append({"name": "BtbN master (direct link)", "source": "btbn", "channel": channel,
+                            "url": BTBN_MASTER_URL, "size": 0, "sha256": "", "sha_url": "", "published": "",
+                            "package": package, "version": "ffmpeg-master-latest-win64-gpl.zip"})
     # ---- gyan.dev: newest RELEASE (zip). master is only offered as 7z there, which is not used ----------
-    if channel == "stable":
+    if want_gyan:
         try:
             ver = _get(f"{GYAN_BASE}/release-version").decode().strip().splitlines()[0].strip()
             if re.fullmatch(r"\d+(\.\d+)+", ver):
-                out.append({"name": f"gyan.dev release {ver} (GitHub mirror, full)", "source": "gyan-gh",
-                            "channel": channel, "url": f"{GYAN_GH}/{ver}/ffmpeg-{ver}-full_build.zip",
-                            "size": 0, "sha256": "", "sha_url": "", "published": "", "version": ver})
-                out.append({"name": f"gyan.dev release {ver} (essentials)", "source": "gyan",
-                            "channel": channel, "url": f"{GYAN_BASE}/ffmpeg-release-essentials.zip",
-                            "size": 0, "sha256": "", "sha_url": f"{GYAN_BASE}/ffmpeg-release-essentials.zip.sha256",
-                            "published": "", "version": ver})
+                kinds = ("full", "essentials") if package == "auto" else (package,)
+                for kind in kinds:
+                    out.append({"name": f"gyan.dev release {ver} ({kind}, GitHub mirror)", "source": "gyan-gh",
+                                "channel": channel, "url": f"{GYAN_GH}/{ver}/ffmpeg-{ver}-{kind}_build.zip",
+                                "size": 0, "sha256": "", "sha_url": "", "published": "", "package": kind,
+                                "version": ver})
+                    out.append({"name": f"gyan.dev release {ver} ({kind})", "source": "gyan", "channel": channel,
+                                "url": f"{GYAN_BASE}/ffmpeg-release-{kind}.zip", "size": 0, "sha256": "",
+                                "sha_url": f"{GYAN_BASE}/ffmpeg-release-{kind}.zip.sha256", "published": "",
+                                "package": kind, "version": ver})
         except Exception as e:
             errors.append(f"gyan.dev: {type(e).__name__}: {e}")
     for e in errors:
@@ -327,11 +419,12 @@ def _probe(url: str, timeout: float = 12.0) -> dict[str, Any]:
         return {"reachable": False, "size": 0, "ranged": False, "speed": 0.0, "note": f"{type(e).__name__}: {e}"}
 
 
-def scan_sources(channel: str = "stable", progress: Progress | None = None) -> list[dict[str, Any]]:
+def scan_sources(channel: str = "stable", progress: Progress | None = None,
+                 package: str = "auto") -> list[dict[str, Any]]:
     """Resolve the newest build for the channel, test every download location and sort them fastest first."""
     if progress:
         progress("Looking up the newest FFmpeg release…", None)
-    cands = latest_candidates(channel)
+    cands = latest_candidates(channel, package)
     for i, s in enumerate(cands):
         if progress:
             progress(f"Testing source {i + 1}/{len(cands)}: {s['name']} …", None)
@@ -464,12 +557,19 @@ def _extract(zpath: Path, target: Path, progress: Progress | None) -> None:
 
 
 def download(progress: Progress | None = None, cancel: threading.Event | None = None,
-             target: Path = ESSENTIALS_DIR, channel: str = "stable") -> Path:
+             target: Path = ESSENTIALS_DIR, channel: str = "stable", package: str = "auto",
+             connections: int = CONNECTIONS) -> Path:
     """Look up the newest build, pick the fastest reachable source, download it over several connections,
     verify it, unpack ffmpeg + ffprobe and remember what was installed."""
     cancel = cancel or threading.Event()
-    scanned = scan_sources(channel, progress)
+    scanned = scan_sources(channel, progress, package)
     candidates = [s for s in scanned if s["reachable"]]
+    if not scanned:
+        hint = ("note: gyan.dev publishes git (master) builds only as 7z, which this tool cannot unpack - use the "
+                "'stable' channel or the 'gpl' / 'lgpl' package for master builds"
+                if channel == "master" and package in ("essentials", "full") else
+                "the lookup sites may be unreachable (no internet, or blocked)")
+        raise RuntimeError(f"no download could be resolved for package '{package}' on the '{channel}' channel: {hint}")
     if not candidates:
         raise RuntimeError("no download source is reachable - check your internet connection or choose an "
                            "FFmpeg folder / PATH instead")
@@ -482,9 +582,9 @@ def download(progress: Progress | None = None, cancel: threading.Event | None = 
             if progress:
                 progress(f"Selected: {s['name']}", 0.0)
             L.info(f"downloading FFmpeg from {s['url']}")
-            if s["ranged"] and s["size"] > 2 * BLOCK:
+            if connections > 1 and s["ranged"] and s["size"] > 2 * BLOCK:
                 try:
-                    _fetch_parallel(s["url"], zpath, s["size"], cancel, progress)
+                    _fetch_parallel(s["url"], zpath, s["size"], cancel, progress, connections)
                 except InterruptedError:
                     raise
                 except Exception as e:
@@ -511,7 +611,8 @@ def download(progress: Progress | None = None, cancel: threading.Event | None = 
                 raise RuntimeError("the unpacked ffmpeg does not run")
             try:
                 BUILD_INFO.write_text(json.dumps({
-                    "source": s["source"], "channel": channel, "asset": s["version"], "published": s["published"],
+                    "source": s["source"], "channel": channel, "package": s.get("package", package),
+                    "asset": s["version"], "published": s["published"],
                     "ffmpeg_version": v, "installed": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "checked": time.time()}, indent=1), encoding="utf-8")
             except OSError:
@@ -557,13 +658,13 @@ def _asset_ver(name: str) -> tuple:
     return _ver_key(m.group(1)) if m else ()
 
 
-def check_update(ffmpeg: str, channel: str = "stable") -> dict[str, Any]:
+def check_update(ffmpeg: str, channel: str = "stable", package: str = "auto") -> dict[str, Any]:
     """{'state': current|update|unknown|error, 'latest': str, 'installed': str, 'detail': str}"""
     inst = installed_info(ffmpeg)
     ver = inst.get("ffmpeg_version", "")
     res: dict[str, Any] = {"state": "unknown", "latest": "", "installed": ver, "detail": ""}
     try:
-        cands = latest_candidates(channel)
+        cands = latest_candidates(channel, package)
     except Exception as e:
         return {**res, "state": "error", "detail": f"{type(e).__name__}: {e}"}
     if not cands:
@@ -571,6 +672,10 @@ def check_update(ffmpeg: str, channel: str = "stable") -> dict[str, Any]:
     fam = lambda src: "gyan" if str(src).startswith("gyan") else str(src)
     best = next((c for c in cands if fam(c["source"]) == fam(inst.get("source", ""))), cands[0])
     res["latest"] = best["version"]
+    if inst.get("asset") and package not in ("auto", inst.get("package", "auto")) and inst.get("package"):
+        res["state"] = "update"
+        res["detail"] = f"installed package '{inst.get('package')}', you selected '{package}'"
+        return res
     if inst.get("channel") == channel and inst.get("asset") and fam(best["source"]) == fam(inst.get("source", "")):
         if channel == "master":
             newer = bool(best["published"]) and best["published"] > str(inst.get("published", ""))
@@ -654,6 +759,8 @@ def list_muxers(ffmpeg: str) -> list[tuple[str, str, bool]]:
         key = (ffmpeg, os.path.getmtime(ffmpeg))
     except OSError:
         key = (ffmpeg, 0.0)
+    if key not in _mux_cache and cache_get(ffmpeg, "muxers"):
+        _mux_cache[key] = [tuple(x) for x in cache_get(ffmpeg, "muxers")]
     if key not in _mux_cache:
         rows: list[tuple[str, str]] = []
         try:
@@ -666,6 +773,8 @@ def list_muxers(ffmpeg: str) -> list[tuple[str, str, bool]]:
         except Exception as e:
             L.warning(f"could not list muxers: {e}")
         _mux_cache[key] = sorted(rows, key=lambda t: t[0].lower())
+        if rows:
+            cache_put(ffmpeg, "muxers", _mux_cache[key])
     return [(n, d, False) for n, d in _mux_cache[key]]
 
 

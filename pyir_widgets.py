@@ -100,7 +100,18 @@ LABELS = {
     "audio_channels": "Channels", "audio_gain_db": "Volume change (dB)", "audio_offset_ms": "Audio delay (ms)",
     "extra_audio_args": "Extra audio arguments", "container": "Clip format",
     "filename_template": "File name pattern", "buffer_seconds": "Buffer length (s)",
-    "save_seconds": "Seconds per clip (0 = all)", "filename_include_window": "Add window title to clip name", "segment_format": "Segment container",
+    "save_seconds": "Seconds per clip (0 = all)", "filename_include_window": "Add window title to clip name",
+    "buffer_mode": "Buffer type", "keyframe_seconds": "Keyframe every (s)", "ring_storage": "Ring location",
+    "ring_size_mb": "Ring size (MB, 0 = auto)", "clip_faststart": "mp4 fast-start (slower save)",
+    "clip_audio": "Audio in saved clips", "save_popup_start": "Pop-up when saving starts",
+    "player_backend": "Dashboard player backend", "dashboard_external_fallback": "Default player as last resort",
+    "ffmpeg_package": "FFmpeg package", "ffmpeg_connections": "Download connections",
+    "proc_priority": "CPU priority of this program", "ffmpeg_priority": "CPU priority of FFmpeg",
+    "cpu_affinity": "Cores for this program", "ffmpeg_affinity": "Cores for FFmpeg",
+    "encoder_threads": "Encoder threads (0 = auto)", "filter_threads": "Filter threads (0 = auto)",
+    "background_threads": "Worker threads", "low_io_priority": "Low disk priority",
+    "ram_limit_mb": "RAM limit for the ring (MB, 0 = none)", "gpu_encoder_index": "NVENC GPU index (-1 = auto)",
+    "trim_memory_in_tray": "Release memory while in the tray", "segment_format": "Segment container",
     "toggle_hotkey": "Recording on / off hotkey", "toggle_popup": "Pop-up when recording is turned on / off",
     "toggle_popup_duration": "On / off pop-up visible for (s)", "notifier_roll_edge": "Roll-in edge",
     "tray_animation": "Tray icon animation", "tray_anim_period_ms": "Tray animation cycle (ms)",
@@ -1211,9 +1222,10 @@ class DownloadDialog(QDialog):
     progress = Signal(str, float)
     done = Signal(bool, str)
 
-    def __init__(self, parent: QWidget, channel: str = "stable") -> None:
+    def __init__(self, parent: QWidget, channel: str = "stable", package: str = "auto",
+                 connections: int = 8) -> None:
         super().__init__(parent)
-        self.channel = channel
+        self.channel, self.package, self.connections = channel, package, int(connections)
         self.setWindowTitle("Downloading FFmpeg")
         self.resize(560, 380)
         self.setModal(True)
@@ -1242,7 +1254,7 @@ class DownloadDialog(QDialog):
         def work() -> None:
             try:
                 ff.download(lambda m, f: self.progress.emit(m, -1.0 if f is None else float(f)), self._cancel_evt,
-                            channel=self.channel)
+                            channel=self.channel, package=self.package, connections=self.connections)
                 self.done.emit(True, "FFmpeg is ready.")
             except InterruptedError:
                 self.done.emit(False, "Download cancelled.")

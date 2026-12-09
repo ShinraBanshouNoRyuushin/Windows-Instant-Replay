@@ -108,6 +108,37 @@ def verify_file(path: Path) -> dict[str, Any]:
     return rep
 
 
+def quick_check(path: Path, tail: int = 262144) -> dict[str, Any]:
+    """Cheap start-up check of the previous log: NUL bytes, bad text and a half-written last line in the last
+    `tail` bytes. (The complete check with the integrity checkpoints is verify_file / the Verify button.)"""
+    rep: dict[str, Any] = {"path": str(path), "ok": True, "lines": 0, "checkpoints": 0, "checkpoint_failures": 0,
+                           "nul_bytes": 0, "bad_utf8": 0, "partial_last_line": False, "problems": [], "size": 0}
+    try:
+        size = Path(path).stat().st_size
+        rep["size"] = size
+        with open(path, "rb") as f:
+            f.seek(max(0, size - tail))
+            data = f.read()
+        if size > tail:
+            data = data[data.find(b"\n") + 1:]
+        rep["nul_bytes"] = data.count(b"\x00")
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            rep["bad_utf8"] = 1
+        rep["partial_last_line"] = bool(data) and not data.endswith(b"\n")
+    except OSError as e:
+        rep["problems"].append(f"cannot read the file completely: {type(e).__name__}: {e}")
+    if rep["nul_bytes"]:
+        rep["problems"].append(f"{rep['nul_bytes']} NUL byte(s) (typical for a disk or power failure)")
+    if rep["bad_utf8"]:
+        rep["problems"].append("invalid text encoding")
+    if rep["partial_last_line"]:
+        rep["problems"].append("the file ends in the middle of a line (unclean shutdown)")
+    rep["ok"] = not rep["problems"]
+    return rep
+
+
 def describe_report(rep: dict[str, Any]) -> str:
     head = f"{Path(rep['path']).name}: {rep['lines']} line(s), {rep['size']} bytes, " \
            f"{rep['checkpoints']} checkpoint(s) checked"
@@ -392,7 +423,7 @@ class LogHub:
                 return False
         except OSError:
             return False
-        rep = verify_file(p)
+        rep = quick_check(p)                    # only the tail: a full verify of a 10 MB log costs a second at start
         damaged = bool(rep["nul_bytes"] or rep["bad_utf8"] or rep["checkpoint_failures"]
                        or any(s.startswith("cannot read") for s in rep["problems"]))
         if damaged:

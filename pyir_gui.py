@@ -35,8 +35,10 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
+_T0 = time.perf_counter()          # start-up stopwatch (logged as "startup: ..." milestones)
 import pyir_core as core
 import pyir_ffmpeg as ff
+import pyir_resources as rs
 import pyir_win as win
 from pyir_hotkeys import HotkeyManager
 from pyir_log import describe_report, hub
@@ -130,8 +132,13 @@ class MediaTab(QWidget):
         f_aud.addRow(self.audio_warn)
 
         g_out, f_out = group("Buffer and clip output")
-        for k in ("buffer_seconds", "save_seconds", "container", "filename_template", "filename_include_window",
-                  "embed_metadata", "clip_retention_count", "clip_retention_gb", "notify_sound"):
+        for k in ("buffer_seconds", "buffer_mode", "keyframe_seconds", "ring_storage", "ring_size_mb"):
+            form.row(f_out, k)
+        self.ring_note = note_label("", "infobox")
+        f_out.addRow(self.ring_note)
+        for k in ("save_seconds", "container", "clip_faststart", "clip_audio", "filename_template",
+                  "filename_include_window", "embed_metadata", "clip_retention_count", "clip_retention_gb",
+                  "notify_sound"):
             form.row(f_out, k)
         f_out.addRow(note_label("File name tokens: {process} (program that had the focus when you saved), "
                                 "{window} (its window title) and any strftime code such as %Y-%m-%d_%H-%M-%S."))
@@ -228,6 +235,25 @@ class MediaTab(QWidget):
         f.w["region"].setEnabled(cap == "gdigrab")
         f.w["zero_copy"].setEnabled(cap in ("ddagrab", "gfxcapture") and "nvenc" in enc)
         f.w["capture_retry_max"].setEnabled(cfg["capture_retry"])
+        ring = core.effective_mode(cfg) == "ring"
+        for k in ("keyframe_seconds", "ring_storage", "ring_size_mb"):
+            f.w[k].setEnabled(ring)
+        self.cc_seg.setEnabled(not ring)
+        self.cc_seg.btn_test.setEnabled(not ring)
+        cap = core.ring_capacity_bytes(cfg) / 1048576
+        if cfg["buffer_mode"] == "ring" and not ring:
+            self.ring_note.setText("A custom recording command that does not write to pipe:1 is active, so the "
+                                   "classic segment buffer is used. Press Reset in the command box to go back to the ring.")
+        elif ring:
+            self.ring_note.setText(
+                f"Circular buffer: ONE continuous MPEG-TS stream in a ring of about {cap:.0f} MB "
+                f"({'RAM' if cfg['ring_storage'] == 'memory' else 'file in the buffer folder'}). The oldest data is "
+                f"released bit by bit as new data arrives (never in 5-second jumps), so the last {cfg['buffer_seconds']} s "
+                f"are always there, plus at most {cfg['keyframe_seconds']:g} s of lead-in because a clip must start on a "
+                "keyframe. Clips are streamed straight into FFmpeg: no joining, no probing - saving is instant.")
+        else:
+            self.ring_note.setText("Classic mode: 5-second segment files that are overwritten one by one (the "
+                                   "buffer jumps by 5 s each time). Needed only for containers other than MPEG-TS.")
         self.audio_group.setEnabled(cfg["audio_source"] != "none")
         self.audio_note.setVisible(cfg["audio_source"] == "none")
         sw = core.soft_warnings(cfg)
@@ -251,9 +277,13 @@ class SystemTab(QWidget):
     preview_status = Signal()
     preview_dash = Signal()
 
-    def __init__(self, form: SettingsForm, get_cfg) -> None:
+    gpus_done = Signal(object)
+
+    def __init__(self, form: SettingsForm, get_cfg, get_all=None) -> None:
         super().__init__()
         self.form, self.get_cfg = form, get_cfg
+        self.get_all = get_all or get_cfg
+        self.gpus_done.connect(self._on_gpus)
         self.scan_done.connect(self._on_scan)
         self._scanning = False
 
@@ -267,8 +297,8 @@ class SystemTab(QWidget):
             he = HotkeyEdit()
             form.register(key, he, he.value, he.set_value, he.changed)
             f2.addRow(label_for(key) + ":", he)
-        f2.addRow(note_label("Click a box and press the combination. Global hotkeys need this app to run "
-                             "elevated if the game runs elevated."))
+        f2.addRow(note_label("Click a box and press the combination. Hotkeys are registered with Windows itself; "
+                             "a combination that another program already uses is refused."))
 
         g3, f3 = group("FFmpeg location")
         form.row(f3, "ffmpeg_source")
@@ -286,6 +316,16 @@ class SystemTab(QWidget):
         row_b.addWidget(bu)
         f3.addRow(row_b)
         form.row(f3, "ffmpeg_channel")
+        form.row(f3, "ffmpeg_package")
+        self.pkg_note = note_label("", "infobox")
+        f3.addRow(self.pkg_note)
+        form.row(f3, "ffmpeg_connections")
+        f3.addRow(note_label(
+            "Use case: the download (100-200 MB) is split into parallel pieces so a fast line is filled completely. "
+            "1 = a single stream (slowest, most compatible); 4-8 suits most home connections (default 8); 12-16 for "
+            "very fast fibre.\nWarning: above about 16 it rarely helps, and servers (GitHub, gyan.dev) may throttle "
+            "or briefly block clients that open many connections; weak routers and VPNs can become unstable. If a "
+            "download fails or stalls, lower this to 4 or 1.", "warnbox"))
         form.row(f3, "ffmpeg_check_updates")
         form.row(f3, "loglevel")
         form.row(f3, "ffmpeg_report")
@@ -325,7 +365,7 @@ class SystemTab(QWidget):
                   "notifier_x", "notifier_y", "notifier_margin", "notifier_monitor", "notifier_duration",
                   "notifier_opacity", "notifier_scale", "notifier_corner_radius", "notifier_accent",
                   "notifier_animation", "notifier_roll_edge", "notifier_fade_in_ms", "notifier_fade_out_ms",
-                  "notifier_click_action", "toggle_popup", "toggle_popup_duration"):
+                  "notifier_click_action", "save_popup_start", "toggle_popup", "toggle_popup_duration"):
             form.row(f5, k)
         self.screens_info = note_label("")
         f5.addRow(self.screens_info)
@@ -340,8 +380,13 @@ class SystemTab(QWidget):
 
         g6, f6 = group("Dashboard overlay")
         for k in ("dashboard_monitor", "dashboard_opacity", "dashboard_bg_color", "dashboard_fade_in_ms",
-                  "dashboard_fade_out_ms", "dashboard_thumb_size", "dashboard_sort", "dashboard_volume"):
+                  "dashboard_fade_out_ms", "dashboard_thumb_size", "dashboard_sort", "dashboard_volume",
+                  "player_backend", "dashboard_external_fallback"):
             form.row(f6, k)
+        f6.addRow(note_label("Player backend: leave on auto. If clips do not play inside the dashboard, try "
+                             "'windows' (Windows Media Foundation) or 'ffmpeg' and restart the program. When a clip "
+                             "cannot be opened the dashboard retries through a stream and then through a compatible "
+                             "preview copy before it falls back to the default player."))
         bd = QPushButton("Preview dashboard")
         bd.clicked.connect(self.preview_dash)
         f6.addRow(bd)
@@ -366,6 +411,53 @@ class SystemTab(QWidget):
         f8.addRow(self.proc_edit)
         for k in ("auto_start_delay", "auto_stop_delay", "auto_poll_interval"):
             form.row(f8, k)
+
+        g_res, f_res = group("Resources (what this program may use)")
+        f_res.addRow(note_label("Everything here is optional. The defaults leave Windows in charge. Change one thing "
+                                "at a time and watch the speed / dropped frames in the header.", "infobox"))
+        self.res_info = note_label("")
+        f_res.addRow(self.res_info)
+        for k in ("proc_priority", "ffmpeg_priority"):
+            form.row(f_res, k)
+        f_res.addRow(note_label(
+            "CPU priority. Use case: raise FFmpeg to 'above normal' if you see dropped frames while gaming; lower this "
+            "program to 'below normal' if the game stutters. Warning: 'high' can starve the game when the CPU is fully "
+            "loaded, and 'idle' / 'below normal' for FFmpeg causes dropped frames. Normal is right for most PCs.",
+            "warnbox"))
+        for k in ("cpu_affinity", "ffmpeg_affinity"):
+            form.row(f_res, k)
+        f_res.addRow(note_label(
+            "CPU cores. Use case: keep the recorder off the cores the game uses (game on 0-5, recorder on 6-7). Format: "
+            "0-3 or 0,2,4-5; empty = all cores. Warning: too few cores make the encoder fall below real time (speed "
+            "under 1.0x). Applies to a running recording at once.", "warnbox"))
+        for k in ("encoder_threads", "filter_threads", "background_threads", "low_io_priority"):
+            form.row(f_res, k)
+        f_res.addRow(note_label(
+            "Threads. Use case: limit the CPU threads of software encoders (x264 / x265) and filters; NVENC / AMF hardly "
+            "use them. Warning: 0 = automatic is best unless the game needs the cores; too low and the encoder cannot "
+            "keep up. Worker threads (thumbnails, file work) and low disk priority apply after a restart / at once. "
+            "Low disk priority keeps the game's disk access first but can slow saving a clip on a busy disk.",
+            "warnbox"))
+        for k in ("ring_storage", "ram_limit_mb", "trim_memory_in_tray"):
+            if k == "ring_storage":
+                continue
+            form.row(f_res, k)
+        f_res.addRow(note_label(
+            "Memory. Use case: choose 'memory' for the circular buffer (Media Metrics) to keep it in RAM: no disk writes "
+            "while recording and clips are read from memory. This limit caps the RAM the ring may use. Warning: a 5-minute "
+            "buffer at 12 Mbit/s needs about 0.8 GB, higher bitrates or longer buffers several GB; if the limit or the "
+            "free RAM is too small the ring is kept on disk instead. 'Release memory in the tray' returns idle memory "
+            "of this program to Windows while the window is hidden.", "warnbox"))
+        form.row(f_res, "gpu_encoder_index")
+        self.btn_gpus = QPushButton("Detect GPUs")
+        self.btn_gpus.clicked.connect(self.detect_gpus)
+        f_res.addRow(self.btn_gpus)
+        self.gpu_info = note_label("")
+        f_res.addRow(self.gpu_info)
+        f_res.addRow(note_label(
+            "GPU. Use case: on a PC with two NVIDIA cards, let the one that is not rendering the game do the encoding. "
+            "Only NVENC takes this index (AMD / Intel encoders use the GPU Windows assigns). Warning: a wrong index "
+            "makes FFmpeg fail to start - use the Test button next to the video codec after changing it.", "warnbox"))
 
         g9, f9 = group("Folders")
         for key, ph in (("work_dir", "<tool directory>/Instant Replay"), ("segment_dir", "<working folder>/Segments"),
@@ -396,8 +488,10 @@ class SystemTab(QWidget):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
-        self.scroll = ResponsiveScroll([g1, g2, g3, g4, g5, g6, g7, g8, g9, g10], 520)
+        self.scroll = ResponsiveScroll([g1, g_res, g2, g3, g4, g5, g6, g7, g8, g9, g10], 520)
         outer.addWidget(self.scroll)
+        form.w["ffmpeg_package"].currentIndexChanged.connect(self._pkg_note)
+        self._pkg_note()
         for k in ("audio_source", "follow_default_audio", "notifier_position", "ffmpeg_source", "notifier_animation"):
             w = form.w[k]
             (w.currentIndexChanged if hasattr(w, "currentIndexChanged") else w.toggled).connect(self._update_enabled)
@@ -407,6 +501,51 @@ class SystemTab(QWidget):
     @staticmethod
     def _path_label(p: Path) -> QLabel:
         return note_label(str(p))
+
+    PKG_TEXT = {
+        "auto": "auto - the best build for the chosen channel. Use it unless you need something specific.",
+        "essentials": "essentials (gyan.dev, stable channel) - small download (about 30 MB); has NVENC / AMF / QSV, "
+                      "x264 / x265 and the capture filters. Use it for a quick, light install. Warning: some rarely "
+                      "used libraries (extra AV1 / VP9 encoders, special filters) are left out.",
+        "full": "full (gyan.dev, stable channel) - every library, about 100 MB. Use it if you want every encoder "
+                "(libsvtav1, libaom, VP9 ...) or extra filters. Warning: bigger download and bigger ffmpeg.exe; not "
+                "needed to record with NVENC / H.264.",
+        "gpl": "gpl (BtbN) - static build with all codecs including the GPL ones; works on both channels. Use it for "
+               "the newest master build. Warning: GPL licence - fine for personal use, redistributing it carries "
+               "obligations.",
+        "lgpl": "lgpl (BtbN) - no GPL-only libraries, so NO libx264 / libx265 (hardware encoders NVENC / AMF / QSV "
+                "still work). Use it if you must avoid GPL code. Warning: if your video codec is libx264 recording "
+                "will fail with this package.",
+    }
+
+    def _pkg_note(self) -> None:
+        pk = self.form.value("ffmpeg_package")
+        txt = self.PKG_TEXT.get(pk, "")
+        if self.form.value("ffmpeg_channel") == "master" and pk in ("essentials", "full"):
+            txt += "\nThe master channel has no essentials / full builds (gyan.dev git builds are 7z): choose gpl or lgpl."
+        self.pkg_note.setText(txt)
+
+    def detect_gpus(self) -> None:
+        self.btn_gpus.setEnabled(False)
+        self.gpu_info.setText("Looking for NVIDIA GPUs …")
+        threading.Thread(target=lambda: self.gpus_done.emit(rs.list_gpus(True)), name="gpu-scan", daemon=True).start()
+
+    @Slot(object)
+    def _on_gpus(self, gpus: list) -> None:
+        self.btn_gpus.setEnabled(True)
+        self.gpu_info.setText("\n".join(gpus) if gpus else "No NVIDIA GPU found (nvidia-smi is missing or reports "
+                                                         "none). The index only matters for NVENC.")
+
+    def refresh_info(self) -> None:
+        try:
+            cfg = self.get_all()
+            cap = core.ring_capacity_bytes(cfg) / 1048576
+            ram = rs.total_ram_mb()
+            self.res_info.setText(f"This PC: {os.cpu_count()} logical cores, {ram / 1024:.1f} GB RAM ({rs.free_ram_mb() / 1024:.1f} GB "
+                                  f"free). Circular buffer with the current settings: about {cap:.0f} MB "
+                                  f"({'in RAM' if cfg['ring_storage'] == 'memory' else 'on disk'}).")
+        except Exception:
+            pass
 
     def _fill_screens(self) -> None:
         from PySide6.QtGui import QGuiApplication
@@ -643,6 +782,8 @@ class Bridge(QObject):
     hotkey_save = Signal(object)
     hotkey_dash = Signal()
     hotkey_toggle = Signal()
+    save_started = Signal()
+    ffmpeg_ver = Signal()
     codec_test_done = Signal(object)
     dash_key = Signal(str)
     toast_ready = Signal(str, str, float)
@@ -677,7 +818,7 @@ class MainWindow(QMainWindow):
         self._dash_handles: list = []
         self._last_stats: dict = {}
         self._ctl_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="engine-ctl")
-        self._io_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gui-io")
+        self._io_pool = ThreadPoolExecutor(max_workers=max(2, int(cfg["background_threads"])), thread_name_prefix="gui-io")
 
         self.bridge = Bridge()
         b = self.bridge
@@ -688,6 +829,8 @@ class MainWindow(QMainWindow):
         b.hotkey_save.connect(self.save_clip_now)
         b.hotkey_dash.connect(self.toggle_dashboard)
         b.hotkey_toggle.connect(self.toggle_enabled)
+        b.save_started.connect(self._on_save_started)
+        b.ffmpeg_ver.connect(lambda: self._update_ffmpeg_ui())
         b.codec_test_done.connect(self._on_codec_tests)
         b.dash_key.connect(lambda k: self.dashboard.nav(k))
         b.toast_ready.connect(self._show_toast)
@@ -700,6 +843,7 @@ class MainWindow(QMainWindow):
         self.engine.focus_provider = self.focus.snapshot
         self.engine.on_state = lambda s, m: b.engine_state.emit(s, m)
         self.engine.on_clip = lambda p, secs: b.engine_clip.emit(str(p), float(secs))
+        self.engine.on_save_start = lambda: b.save_started.emit()
         self.engine.on_stats = lambda st: b.engine_stats.emit(dict(st))
         self.watcher = core.ProcessWatcher(lambda: core.parse_process_list(self.cfg["auto_processes"]),
                                            lambda: self.cfg["auto_poll_interval"],
@@ -749,16 +893,20 @@ class MainWindow(QMainWindow):
         # ---- tabs
         self.media_form, self.system_form = SettingsForm(), SettingsForm()
         self.media = MediaTab(self.media_form, self.collect_all)
-        self.system = SystemTab(self.system_form, lambda: self.cfg)
+        self.system = SystemTab(self.system_form, lambda: self.cfg, self.collect_all)
         self.logs = LogTab()
         self.tabs = QTabWidget()
         self.tabs.addTab(self.media, "Media Metrics")
         self.tabs.addTab(self.system, "System Settings")
         self.tabs.addTab(self.logs, "Logs and Console")
         self.tabs.currentChanged.connect(lambda i: self.savebar.setVisible(i != 2))
+        self._devices_scanned = False
+        self.tabs.currentChanged.connect(self._tab_changed)
         self.media_form.changed.connect(self._form_changed)
         self.system_form.changed.connect(self._form_changed)
         self.system_form.changed.connect(self.media.refresh)
+        self.system_form.changed.connect(self.system.refresh_info)
+        self.media_form.changed.connect(self.system.refresh_info)
         self.media.selftest_requested.connect(self.run_selftest)
         self.media.test_requested.connect(self.run_codec_test)
         self.media.help_requested.connect(lambda k: self.help.toggle(k))
@@ -811,7 +959,15 @@ class MainWindow(QMainWindow):
         self.tick.timeout.connect(self._tick)
         self.tick.start()
 
-        QTimer.singleShot(200, self._start_background)
+        self.trim_timer = QTimer(self)
+        self.trim_timer.setInterval(60000)
+        self.trim_timer.timeout.connect(lambda: rs.trim_working_set()
+                                        if (self.cfg["trim_memory_in_tray"] and not self.isVisible()) else None)
+        self.trim_timer.start()
+        # recording starts at once (in a worker thread); everything else follows when the event loop runs
+        if cfg.get("_ffmpeg_ok"):
+            self.reconcile()
+        QTimer.singleShot(0, self._start_background)
         self.register_hotkeys()
         if cfg["auto_mode"]:
             self.watcher.start()
@@ -819,9 +975,16 @@ class MainWindow(QMainWindow):
         self.savebar.setVisible(True)
 
     # ------------------------------------------------------------------ startup helpers
+    def _tab_changed(self, i: int) -> None:
+        """The audio-device list is only looked up when the System Settings tab is first opened (it starts a
+        helper process, which is wasted work at program start)."""
+        if i == 1 and not self._devices_scanned:
+            self._devices_scanned = True
+            self.system.scan_devices()
+
     def _start_background(self) -> None:
-        self.system.scan_devices()
-        self._io_pool.submit(self._load_catalog)
+        rs.apply_self(self.cfg)
+        self._io_pool.submit(self._load_catalog)                # cached: reads a small file after the first run
         self.ensure_ffmpeg()
         if self.cfg.get("_ffmpeg_ok") and self.cfg["ffmpeg_check_updates"]:
             self.check_ffmpeg_update(False)
@@ -856,7 +1019,7 @@ class MainWindow(QMainWindow):
         act = dlg.action()
         changed = False
         if act == "download":
-            dd = DownloadDialog(self, self.cfg["ffmpeg_channel"])
+            dd = DownloadDialog(self, self.cfg["ffmpeg_channel"], self.cfg["ffmpeg_package"], self.cfg["ffmpeg_connections"])
             dd.start()
             if dd.exec() and dd.ok:
                 self.cfg["ffmpeg_source"] = "essentials"
@@ -896,13 +1059,13 @@ class MainWindow(QMainWindow):
             if interactive:
                 self.ensure_ffmpeg(force=True)
             return
-        ffm, ch = self.cfg["ffmpeg_path"], self.cfg["ffmpeg_channel"]
+        ffm, ch, pk = self.cfg["ffmpeg_path"], self.cfg["ffmpeg_channel"], self.cfg["ffmpeg_package"]
         if interactive:
             self.statusBar().showMessage("Checking for a newer FFmpeg…", 4000)
 
         def work() -> None:
             try:
-                r = ff.check_update(ffm, ch)
+                r = ff.check_update(ffm, ch, pk)
             except Exception as e:
                 r = {"state": "error", "latest": "", "installed": "", "detail": f"{type(e).__name__}: {e}"}
             L.info(f"FFmpeg update check ({ch}): {r['state']} - {r['detail']}")
@@ -946,7 +1109,7 @@ class MainWindow(QMainWindow):
         was_running = self.engine.running
         if was_running:
             self.engine.stop()
-        dd = DownloadDialog(self, self.cfg["ffmpeg_channel"])
+        dd = DownloadDialog(self, self.cfg["ffmpeg_channel"], self.cfg["ffmpeg_package"], self.cfg["ffmpeg_connections"])
         dd.start()
         ok = bool(dd.exec() and dd.ok)
         if not ok:
@@ -971,7 +1134,10 @@ class MainWindow(QMainWindow):
             self.system.ff_status.setText("✖ " + (self.cfg.get("_ffmpeg_error") or "not found"))
             self.ffver.setText("FFmpeg: not found")
         else:
-            v = ff.version(self.cfg["ffmpeg_path"])
+            v = ff.cache_get(self.cfg["ffmpeg_path"], "version")
+            if not v:                                          # first run with this build: ask in the background
+                self._io_pool.submit(lambda: (ff.version(self.cfg["ffmpeg_path"]), self.bridge.ffmpeg_ver.emit()))
+                v = "…"
             self.system.ff_status.setText(f"✔ FFmpeg {v} - {self.cfg['_ffmpeg_where']}")
             self.ffver.setText(f"FFmpeg {v}")
 
@@ -1096,6 +1262,11 @@ class MainWindow(QMainWindow):
             if problems:
                 QMessageBox.warning(self, "Hotkey problem", "These hotkeys could not be registered:\n\n• "
                                     + "\n• ".join(problems) + "\n\nChoose another combination.")
+        if any(k in changed for k in ("proc_priority", "cpu_affinity", "low_io_priority")):
+            rs.apply_self(new)
+        if any(k in changed for k in ("ffmpeg_priority", "ffmpeg_affinity")) and self.engine.proc is not None \
+                and self.engine.proc.poll() is None:
+            rs.apply_ffmpeg(self.engine.proc.pid, new)
         if any(k in changed for k in ("tray_animation", "tray_anim_period_ms")):
             self._tray_icons.clear()
             self._update_tray_anim()
@@ -1190,6 +1361,14 @@ class MainWindow(QMainWindow):
         self.status_toast.show_status(self.cfg, title, text, color, f"{hk} turns recording {'off' if on else 'on'}",
                                       float(self.cfg["toggle_popup_duration"]))
 
+    @Slot()
+    def _on_save_started(self) -> None:
+        """The hotkey was pressed: show at once that the clip is being written."""
+        if not self.cfg["save_popup_start"] or self._overlay_allowed() != "show":
+            return
+        self.status_toast.show_status(self.cfg, "●  Saving clip …", f"Writing the last {self.cfg['buffer_seconds']} s",
+                                      C_ACCENT, "", 1.6)
+
     def preview_status(self) -> None:
         cfg = self.collect_all()
         old, self.cfg = self.cfg, cfg
@@ -1258,6 +1437,9 @@ class MainWindow(QMainWindow):
 
     @Slot(str, str)
     def _on_engine_state(self, state: str, msg: str) -> None:
+        if state == "recording" and not getattr(self, "_logged_first", False):
+            self._logged_first = True
+            L.info(f"startup: recording is running {(time.perf_counter() - _T0) * 1000:.0f} ms after launch")
         if state == "error":
             self.enabled = False
             self.tray_msg("Instant Replay error", msg or "recording stopped, see the log")
@@ -1780,6 +1962,8 @@ def main() -> int:
         core.probe_main(sys.argv[sys.argv.index("--pyir-probe") + 1])
         return 0
     cfg, notes, existed = core.load_config(core.CONFIG_PATH)
+    if cfg["player_backend"] != "auto":                    # must be set before QtMultimedia is first used
+        os.environ["QT_MEDIA_BACKEND"] = cfg["player_backend"]
     # logging first, so that everything that happens afterwards is recorded
     hub.start(core.LOG_PATH, cfg["log_level"], core.log_options(cfg))
     core.install_excepthooks()
@@ -1803,6 +1987,7 @@ def main() -> int:
         hub.close()
         return 1
     win_ = MainWindow(cfg, notes)
+    L.info(f"startup: window built {(time.perf_counter() - _T0) * 1000:.0f} ms after launch")
     win_.bridge.ffmpeg_status.connect(win_._on_ffmpeg_status)
     if cfg["start_minimized"] and QSystemTrayIcon.isSystemTrayAvailable():
         L.info("starting hidden in the tray")
