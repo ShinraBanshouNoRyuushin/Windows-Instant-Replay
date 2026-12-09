@@ -1,0 +1,10 @@
+# Instant Replay v4.0 (Cyberpunk 2077 Edition) - Python packages (Windows 10 / 11, Python 3.10+)
+PySide6>=6.6
+pyaudiowpatch>=0.2.12.14
+psutil>=5.9
+# Optional universal dashboard video player backends (auto-detected if installed):
+python-mpv>=1.0.4
+python-vlc>=3.0.20123
+# Only needed to BUILD an executable:
+# pyinstaller>=6.3
+# nuitka>=2.0

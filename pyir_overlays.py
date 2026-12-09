@@ -106,9 +106,9 @@ class ClipToast(NoActivateMixin, QWidget):
     # ---- appearance from the settings ------------------------------------------------------
     def _style(self, cfg: dict[str, Any]) -> None:
         s = cfg["notifier_scale"] / 100.0
-        r, accent = int(cfg["notifier_corner_radius"]), cfg["notifier_accent"]
-        self.card.setStyleSheet(f"#toastCard{{background:rgba(24,27,34,240);border:1px solid #3a4156;"
-                                f"border-radius:{r}px;}} QLabel{{background:transparent;}}")
+        r, accent = int(cfg["notifier_corner_radius"]), cfg.get("notifier_accent", "#fcee0a")
+        self.card.setStyleSheet(f"#toastCard{{background:rgba(10,11,16,245);border:2px solid {accent};"
+                                f"border-left:5px solid #00f0ff;border-radius:{r}px;}} QLabel{{background:transparent;}}")
         self.card.layout().setContentsMargins(int(12 * s), int(12 * s), int(16 * s), int(12 * s))
         self.thumb.setFixedSize(int(160 * s), int(90 * s))
         self.thumb.setStyleSheet(f"background:#0e1014;border-radius:{max(0, r - 6)}px;")
@@ -693,6 +693,61 @@ class Dashboard(NoActivateMixin, QWidget):
         self.refresh(force=True)
 
     # ---- player ---------------------------------------------------------------------------------------
+    def _try_universal_engine(self, path: Path) -> bool:
+        """Attempt universal embedded playback via libmpv (python-mpv), libvlc (python-vlc), or HWND-parented mpv.exe/vlc.exe."""
+        cfg = self.get_cfg()
+        if cfg.get("player_backend", "universal") not in ("universal", "auto"):
+            return False
+        if self._video is None:
+            self._video = QWidget()
+            self._video.setStyleSheet("background:black;border:1px solid #00f0ff;")
+            self.video_holder.addWidget(self._video)
+        hwnd = int(self._video.winId())
+        # 1. Try python-mpv (libmpv hardware-accelerated universal decoder)
+        try:
+            import mpv
+            if getattr(self, "_mpv_player", None) is None:
+                self._mpv_player = mpv.MPV(wid=str(hwnd), hwdec="auto", vo="gpu,direct3d,x11", keep_open="yes")
+            self._mpv_player.play(str(path))
+            self._mpv_player.volume = self.vol.value()
+            L.info(f"universal player: playing {path.name} via embedded libmpv")
+            return True
+        except Exception:
+            pass
+        # 2. Try python-vlc (libvlc universal decoder)
+        try:
+            import vlc
+            if getattr(self, "_vlc_instance", None) is None:
+                self._vlc_instance = vlc.Instance("--no-video-title-show", "--quiet")
+                self._vlc_player = self._vlc_instance.media_player_new()
+                if win.IS_WIN:
+                    self._vlc_player.set_hwnd(hwnd)
+                else:
+                    self._vlc_player.set_xwindow(hwnd)
+            media = self._vlc_instance.media_new(str(path))
+            self._vlc_player.set_media(media)
+            self._vlc_player.audio_set_volume(self.vol.value())
+            self._vlc_player.play()
+            L.info(f"universal player: playing {path.name} via embedded libvlc")
+            return True
+        except Exception:
+            pass
+        # 3. Try local mpv.exe embedded via --wid=<hwnd>
+        mpv_bin = shutil.which("mpv") or str(core.ESSENTIALS_DIR / ("mpv.exe" if os.name == "nt" else "mpv"))
+        if mpv_bin and Path(mpv_bin).is_file():
+            try:
+                if getattr(self, "_ext_proc", None) and self._ext_proc.poll() is None:
+                    self._ext_proc.terminate()
+                self._ext_proc = subprocess.Popen(
+                    [mpv_bin, f"--wid={hwnd}", "--keep-open=yes", "--osc=yes", f"--volume={self.vol.value()}", str(path)],
+                    **core.NOWIN
+                )
+                L.info(f"universal player: playing {path.name} via HWND-embedded mpv binary")
+                return True
+            except Exception:
+                pass
+        return False
+
     def _ensure_player(self) -> bool:
         if self._player is not None:
             return True
@@ -722,11 +777,13 @@ class Dashboard(NoActivateMixin, QWidget):
         L.info(f"play clip: {path}")
         self._current = path
         self._attempt = 0
+        self.play_title.setText(path.name)
+        self.stack.setCurrentIndex(1)
+        if self._try_universal_engine(path):
+            return
         if not self._ensure_player():
             open_path(path)
             return
-        self.play_title.setText(path.name)
-        self.stack.setCurrentIndex(1)
         self._open_source(path, 0)
 
     def _open_source(self, path: Path, attempt: int, preview: Path | None = None) -> None:

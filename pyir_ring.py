@@ -189,7 +189,12 @@ class Snapshot:
 class ClockRing:
     """capacity bytes, `window` seconds. Thread safe: feed() from the reader thread, everything else anywhere."""
 
-    def __init__(self, path: Path | None, capacity: int, window: float, in_ram: bool = False) -> None:
+    def __init__(self, path: Path | None, capacity: int, window: float, in_ram: bool = False, fmt: str = "mpegts", keyframe_interval: float = 2.0) -> None:
+        self.fmt = (fmt or "mpegts").lower()
+        self.kf_interval = max(0.5, float(keyframe_interval))
+        self._t0_wall = None
+        self._last_synthetic_kf = -999.0
+        self._stream_header = bytearray()
         self.cap = int(capacity)
         self.window = float(window)
         self.store: Any = _RamStore(self.cap) if in_ram or path is None else _DiskStore(path, self.cap)
@@ -230,14 +235,36 @@ class ClockRing:
 
     # ---- writing -----------------------------------------------------------------------------------
     def feed(self, data: bytes) -> None:
-        """data: a whole number of 188-byte packets, in stream order."""
+        """data: stream chunk in order (188-byte packets for mpegts, or arbitrary muxer blocks for matroska/nut/mp4)."""
         if not data or self.closed:
             return
-        keys = self.scanner.scan(data)
-        fo = self.scanner.frame_off
+        import time as _time
+        if self.fmt in ("mpegts", "mpegtsraw", "ts"):
+            keys = self.scanner.scan(data)
+            fo = self.scanner.frame_off
+            t = self.scanner.last_pts
+        else:
+            now_w = _time.monotonic()
+            if self._t0_wall is None:
+                self._t0_wall = now_w
+            t = now_w - self._t0_wall
+            self.scanner.last_pts = t
+            if len(self._stream_header) < 65536 and self.bytes_in < 65536:
+                take = min(len(data), 65536 - len(self._stream_header))
+                self._stream_header.extend(data[:take])
+                self.scanner.tables = [bytes(self._stream_header)]
+            keys = []
+            # Detect EBML Cluster (0x1F43B675) for matroska, NUT syncpoint, or periodic interval
+            idx_cl = data.find(b"\x1f\x43\xb6\x75")
+            if idx_cl >= 0:
+                keys.append((idx_cl, t))
+                self._last_synthetic_kf = t
+            elif t - self._last_synthetic_kf >= self.kf_interval:
+                keys.append((0, t))
+                self._last_synthetic_kf = t
+            fo = len(data)
         with self.lock:
             self.bytes_in += len(data)
-            t = self.scanner.last_pts
             if t is not None:
                 self.last_time = t
             if self.overflow and not self.pins:
@@ -309,13 +336,14 @@ class ClockRing:
                 self.entries.popleft()
 
     # ---- reading (saving a clip) ------------------------------------------------------------------
-    def snapshot(self, seconds: float | None = None) -> Snapshot | None:
-        """Pin the data of the last `seconds` (None = the whole window). Call release() when finished."""
+    def snapshot(self, seconds: float | None = None, t_end: float | None = None) -> Snapshot | None:
+        """Pin the data of the last `seconds` up to `t_end` (the exact hotkey press timestamp). Call release() when finished."""
         with self.lock:
             if not self.keys or self.last_time is None or not self.entries:
                 return None
+            end_pts = min(self.last_time, float(t_end)) if t_end is not None else self.last_time
             want = float(seconds) if seconds else self.window
-            target = self.last_time - want
+            target = max(self.keys[0][2], end_pts - want)
             key = self.keys[0]
             for k in self.keys:
                 if k[2] <= target:
@@ -326,19 +354,23 @@ class ClockRing:
             started = False
             total = 0
             mark = self.mark
+            actual_end = end_pts
             for e in self.entries:
-                if mark and e[0] > mark[0]:
+                if mark and e[0] > mark[0] and t_end is None:
                     break                                          # after the newest frame start: incomplete frame
+                if t_end is not None and e[3] is not None and e[3] > end_pts + 0.05 and started:
+                    actual_end = e[3]
+                    break                                          # strictly stop at hotkey press timestamp
                 if not started:
                     if e[0] != key[0]:
                         continue
                     started = True
                     off, ln = e[1] + key[1], e[2] - key[1]
-                    if mark and e[0] == mark[0]:
+                    if t_end is None and mark and e[0] == mark[0]:
                         ln = max(0, mark[1] - key[1])
                 else:
                     off, ln = e[1], e[2]
-                    if mark and e[0] == mark[0]:
+                    if t_end is None and mark and e[0] == mark[0]:
                         ln = mark[1]
                 if ln <= 0:
                     continue
@@ -347,8 +379,12 @@ class ClockRing:
                 else:
                     spans.append((off, ln))
                 total += ln
+                if e[3] is not None:
+                    actual_end = e[3]
+            if not spans:
+                return None
             self.pins += 1
-            return Snapshot(spans, list(self.scanner.tables), key[2], self.last_time, total)
+            return Snapshot(spans, list(self.scanner.tables), key[2], max(key[2], min(end_pts, actual_end)), total)
 
     def read_snapshot(self, snap: Snapshot, block: int = 4 << 20):
         """Generator of byte blocks: the PAT/PMT packets first, then the snapshot data in order."""

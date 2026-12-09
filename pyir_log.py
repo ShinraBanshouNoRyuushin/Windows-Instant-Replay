@@ -19,6 +19,7 @@ the in-memory ring buffer for the GUI and takes care of corruption protection:
 from __future__ import annotations
 
 import gzip
+import zipfile
 import os
 import platform
 import queue
@@ -547,8 +548,8 @@ class Logger:
 hub = LogHub()
 
 
-def install_excepthooks() -> None:
-    """Route uncaught exceptions (main thread and worker threads) into the log."""
+def install_excepthooks(redirect_stdio: bool = True) -> None:
+    """Route uncaught exceptions (main thread, worker threads, unraisable finalizers, and stdio) into the log."""
     app = hub.logger("app")
 
     def _hook(exc_type, exc, tb):
@@ -558,5 +559,210 @@ def install_excepthooks() -> None:
         app.error(f"UNCAUGHT EXCEPTION in thread {getattr(args.thread, 'name', '?')}\n"
                   + "".join(traceback.format_exception(args.exc_type, args.exc_value,
                                                        args.exc_traceback)).rstrip())
+
+    def _unraisable(unraisable_args):
+        # Suppress benign closed-pipe finalizer noise from dead FFmpeg Popen objects while logging trace
+        exc_val = getattr(unraisable_args, "exc_value", None)
+        obj_repr = repr(getattr(unraisable_args, "object", ""))
+        if isinstance(exc_val, OSError) and getattr(exc_val, "errno", None) == 22 and "BufferedWriter" in obj_repr:
+            app.trace(f"suppressed benign pipe finalizer OSError(22) on {obj_repr}")
+            return
+        msg = "".join(traceback.format_exception(
+            unraisable_args.exc_type, unraisable_args.exc_value, unraisable_args.exc_traceback
+        )).rstrip()
+        app.warning(f"UNRAISABLE EXCEPTION ({unraisable_args.err_msg or obj_repr}):\n{msg}")
+
     sys.excepthook = _hook
     threading.excepthook = _thook
+    sys.unraisablehook = _unraisable
+    if redirect_stdio:
+        if not isinstance(sys.stderr, StdStreamTee):
+            sys.stderr = StdStreamTee(hub, "ERROR", "stderr", sys.stderr)
+        if not isinstance(sys.stdout, StdStreamTee):
+            sys.stdout = StdStreamTee(hub, "TRACE", "stdout", sys.stdout)
+
+
+class StdStreamTee:
+    """Routes any stray stdout/stderr writes into LogHub while preserving the original stream if present."""
+    def __init__(self, hub_inst: LogHub, level: str, comp: str, orig_stream) -> None:
+        self.hub = hub_inst
+        self.level = level
+        self.comp = comp
+        self.orig = orig_stream
+        self._buf = ""
+
+    def write(self, data: str) -> int:
+        if not data:
+            return 0
+        if self.orig is not None:
+            try:
+                self.orig.write(data)
+            except Exception:
+                pass
+        self._buf += str(data)
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            line_s = line.rstrip("\r")
+            if line_s.strip() and " | " not in line_s[:45]:
+                self.hub.log(self.level, self.comp, line_s)
+        return len(data)
+
+    def flush(self) -> None:
+        if self.orig is not None:
+            try:
+                self.orig.flush()
+            except Exception:
+                pass
+
+
+def boot_early(log_path: Path | None = None, level_name: str = "TRACE") -> None:
+    """Start logging at line 1 of process execution before GUI/Qt or heavy imports."""
+    from pyir_paths import LOG_PATH
+    target = log_path or LOG_PATH
+    if hub._writer is None:
+        hub.start(target, level_name, LogOptions(rotate_on_start=True, integrity=True))
+    install_excepthooks(redirect_stdio=True)
+
+
+def export_logs_by_levels(
+    base_dir: Path,
+    levels: list[str],
+    mode: str = "Individual",
+    do_archive: bool = False,
+    max_single_bytes: int = 10 * 1024 * 1024,
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """
+    Export log entries matching selected `levels` (subset of ERROR, WARNING, INFO, TRACE).
+    mode: "Individual" | "Accumulated"
+    do_archive: False -> folder output, True -> .zip archive output ('A' button glowing)
+    Implements Scenarios 1, 2, and 3 including 10 MB per-level isolation.
+    """
+    hub._sync(True)
+    dt = now_dt or datetime.now()
+    ms = int(dt.microsecond / 1000)
+    stamp = f"{dt:%A-%d-%m-%Y-%H-%M-%S}-{ms:03d}"
+    folder_title = f"Logs for {stamp}"
+    chosen = [lv.upper() for lv in levels if lv.upper() in LEVELS]
+    if not chosen:
+        chosen = ["ERROR", "WARNING", "INFO", "TRACE"]
+
+    # Collect lines from all available log files (oldest backup -> current log) + memory ring fallback
+    log_files = sorted(hub.files(), key=lambda p: p.stat().st_mtime if p.exists() else 0)
+    raw_lines: list[str] = []
+    if log_files:
+        for lf in log_files:
+            try:
+                op = gzip.open if lf.suffix == ".gz" else open
+                with op(lf, "rt", encoding="utf-8", errors="replace") as f:
+                    raw_lines.extend(ln.rstrip("\r\n") for ln in f)
+            except Exception:
+                pass
+    if not raw_lines:
+        raw_lines = [hub.format_entry(e) for e in hub.snapshot()]
+
+    by_level: dict[str, list[str]] = {lv: [] for lv in chosen}
+    accumulated_lines: list[str] = []
+    lv_set = set(chosen)
+    for ln in raw_lines:
+        if CHECKPOINT_TAG in ln:
+            continue
+        parts = ln.split("|")
+        if len(parts) >= 2:
+            lv = parts[1].strip().upper()
+            if lv in lv_set:
+                by_level[lv].append(ln)
+                accumulated_lines.append(ln)
+
+    base_dir = Path(base_dir)
+    base_dir.mkdir(parents=True, exist_ok=True)
+    individual = mode.strip().lower() == "individual"
+
+    # Check if any selected level exceeds 10 MB (Scenario 3)
+    level_bytes: dict[str, bytes] = {
+        lv: ("\n".join(by_level[lv]) + ("\n" if by_level[lv] else "")).encode("utf-8", "replace")
+        for lv in chosen
+    }
+    oversized = {lv for lv, b in level_bytes.items() if len(b) > max_single_bytes}
+
+    if not do_archive:
+        # Scenario 1 (and Scenario 3 unarchived): Folder named "Logs for %Day%-%Date%-%Time%"
+        out_folder = base_dir / folder_title
+        out_folder.mkdir(parents=True, exist_ok=True)
+        written_files: list[str] = []
+        if individual:
+            for lv in chosen:
+                if lv in oversized:
+                    sub = out_folder / f"{lv} {folder_title}"
+                    sub.mkdir(parents=True, exist_ok=True)
+                    p = sub / f"{lv}_{stamp}.log"
+                else:
+                    p = out_folder / f"{lv}_{stamp}.log"
+                p.write_bytes(level_bytes[lv])
+                written_files.append(str(p))
+        else:
+            if oversized:
+                # Isolate oversized levels into sub-folders and keep remaining accumulated
+                normal_lines = [
+                    ln for ln in accumulated_lines
+                    if ln.split("|")[1].strip().upper() not in oversized
+                ]
+                acc_p = out_folder / f"Accumulated_{stamp}.log"
+                acc_p.write_text("\n".join(normal_lines) + ("\n" if normal_lines else ""), encoding="utf-8")
+                written_files.append(str(acc_p))
+                for lv in sorted(oversized):
+                    sub = out_folder / f"{lv} {folder_title}"
+                    sub.mkdir(parents=True, exist_ok=True)
+                    p = sub / f"{lv}_{stamp}.log"
+                    p.write_bytes(level_bytes[lv])
+                    written_files.append(str(p))
+            else:
+                acc_p = out_folder / f"Accumulated_{stamp}.log"
+                acc_p.write_text("\n".join(accumulated_lines) + ("\n" if accumulated_lines else ""), encoding="utf-8")
+                written_files.append(str(acc_p))
+        return {"ok": True, "path": str(out_folder), "archive": False, "mode": mode, "files": written_files}
+    else:
+        # Scenario 2 & Scenario 3 (Archived .zip named "Logs for %Day%-%Date%-%Time%.zip")
+        zip_path = base_dir / f"{folder_title}.zip"
+        written_entries: list[str] = []
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            if individual:
+                for lv in chosen:
+                    if lv in oversized:
+                        # Sub-archive inside main archive
+                        sub_buf_path = base_dir / f"_tmp_{lv}_{stamp}.zip"
+                        try:
+                            with zipfile.ZipFile(sub_buf_path, "w", zipfile.ZIP_DEFLATED) as szf:
+                                szf.writestr(f"{lv}_{stamp}.log", level_bytes[lv])
+                            arc_name = f"{lv} {folder_title}.zip"
+                            zf.write(sub_buf_path, arc_name)
+                            written_entries.append(arc_name)
+                        finally:
+                            sub_buf_path.unlink(missing_ok=True)
+                    else:
+                        arc_name = f"{lv}_{stamp}.log"
+                        zf.writestr(arc_name, level_bytes[lv])
+                        written_entries.append(arc_name)
+            else:
+                if oversized:
+                    normal_lines = [
+                        ln for ln in accumulated_lines
+                        if ln.split("|")[1].strip().upper() not in oversized
+                    ]
+                    zf.writestr(f"Accumulated_{stamp}.log", "\n".join(normal_lines) + ("\n" if normal_lines else ""))
+                    written_entries.append(f"Accumulated_{stamp}.log")
+                    for lv in sorted(oversized):
+                        sub_buf_path = base_dir / f"_tmp_{lv}_{stamp}.zip"
+                        try:
+                            with zipfile.ZipFile(sub_buf_path, "w", zipfile.ZIP_DEFLATED) as szf:
+                                szf.writestr(f"{lv}_{stamp}.log", level_bytes[lv])
+                            arc_name = f"{lv} {folder_title}.zip"
+                            zf.write(sub_buf_path, arc_name)
+                            written_entries.append(arc_name)
+                        finally:
+                            sub_buf_path.unlink(missing_ok=True)
+                else:
+                    arc_name = f"Accumulated_{stamp}.log"
+                    zf.writestr(arc_name, "\n".join(accumulated_lines) + ("\n" if accumulated_lines else ""))
+                    written_entries.append(arc_name)
+        return {"ok": True, "path": str(zip_path), "archive": True, "mode": mode, "files": written_entries}

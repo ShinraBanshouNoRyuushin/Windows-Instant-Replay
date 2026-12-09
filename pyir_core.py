@@ -45,16 +45,16 @@ import pyir_ffmpeg as ff
 import pyir_resources as rs
 import pyir_win as win
 from pyir_ring import ClockRing
-from pyir_log import (LEVEL_NAMES, LEVELS, RING_SIZE, LogOptions, describe_report, hub,
+from pyir_log import (LEVEL_NAMES, LEVELS, RING_SIZE, LogOptions, boot_early, describe_report, export_logs_by_levels, hub,
                       install_excepthooks, verify_file)
 from pyir_paths import (FROZEN, APP_DIR, CLIP_META_PATH, CONFIG_PATH, ESSENTIALS_DIR, FFMPEG_LOG_DIR,
                         LOG_PATH, NOWIN, THUMB_DIR)
 from pyir_settings import (SCHEMA, SEGMENT_SECONDS, SETTINGS, RESTART_KEYS, apply_tools, coerce,
-                           defaults, load_config, parse_bitrate, parse_process_list, parse_region,
+                           defaults, load_config, parse_bitrate, parse_process_list, parse_profiles, parse_region,
                            parse_resolution, restart_needed, save_config, soft_warnings, validate_all)
 
 APP_NAME = "Instant Replay"
-APP_VERSION = "3.2"
+APP_VERSION = "4.0"
 _applog = hub.logger("app")
 
 
@@ -422,7 +422,7 @@ def effective_mode(c: Any) -> str:
 
 def seg_format(c: Any) -> str:
     if effective_mode(c) == "ring":
-        return "mpegts"
+        return (_get(c, "ring_format", "mpegts") or "mpegts").strip()
     return (_get(c, "segment_format", "mpegts") or "mpegts").strip()
 
 
@@ -511,9 +511,15 @@ def build_cmd(c: SimpleNamespace, seg_dir: Path, nseg: int, audio: Any | None, s
     if have_audio and audio_codec_name(c) in ff.STRICT_AUDIO:
         cmd += ["-strict", "-2"]                         # experimental encoders (s302m ...)
     cmd += ["-output_ts_offset", "{ts_offset}" if template else f"{ts_offset:.3f}"]
-    if ring:                                   # ONE continuous transport stream on stdout; the ring stores it
-        cmd += ["-f", "mpegts", "-mpegts_flags", "+pat_pmt_at_frames", "-muxdelay", "0", "-muxpreload", "0",
-                "-flush_packets", "1", "pipe:1"]
+    if ring:                                   # ONE continuous stream on stdout; the ring stores it
+        rfmt = getattr(c, "ring_format", "mpegts") or "mpegts"
+        if rfmt == "mpegts":
+            cmd += ["-f", "mpegts", "-mpegts_flags", "+pat_pmt_at_frames", "-muxdelay", "0", "-muxpreload", "0",
+                    "-flush_packets", "1", "pipe:1"]
+        elif rfmt == "mp4":
+            cmd += ["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-flush_packets", "1", "pipe:1"]
+        else:
+            cmd += ["-f", rfmt, "-flush_packets", "1", "pipe:1"]
         return cmd
     fmt = seg_format(c)
     ext = segment_ext(c)
@@ -551,8 +557,10 @@ def record_preview(cfg: dict[str, Any]) -> str:
 
 
 def save_template(cfg: dict[str, Any]) -> str:
+    vc = (cfg.get("clip_video_codec") or "copy").strip()
+    c_args = ["-c", "copy"] if vc == "copy" else ["-c:v", vc, "-c:a", "copy"]
     toks = ["{ffmpeg}", "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts", "{input_opts}", "-i", "{input}",
-            "-c", "copy"]
+            *c_args]
     if cfg["audio_source"] != "none":
         if cfg["clip_audio"] == "aac":
             toks += ["-c:a", "aac", "-b:a", "320k"]
@@ -652,22 +660,26 @@ def clip_meta_set(name: str, data: dict) -> None:
             hub.log("WARNING", "clips", f"could not write clip metadata: {e}")
 
 
-def expand_clip_name(template: str, focus: dict | None, tag: bool = True, include_window: bool = True) -> str:
-    """Clip name from the template. The program that had the focus is ALWAYS part of the name (appended as
-    _<program> when the template has no {process}); the window title is appended when there is one
-    (unless switched off). `tag` is kept for old callers and ignored."""
+def expand_clip_name(template: str, focus: dict | None, tag: bool = True, include_window: bool = True, now_dt: datetime | None = None) -> str:
+    """Clip name formatted as Replay_DAY_DD-MM-YYYY_HH-MM-SS-MS_Process-Name_Window-Title."""
     f = focus or {}
-    proc = win.sanitize_name(Path(f.get("process", "")).stem, 30) if f.get("process") else "Unknown"
-    title = win.sanitize_name(f.get("title", ""), 40) if f.get("title") else ""
-    if title == "Desktop" and not f.get("title"):
+    dt = now_dt or datetime.now()
+    ms = f"{int(dt.microsecond / 1000):03d}"
+    proc = win.sanitize_name(Path(f.get("process", "")).stem, 35).replace("_", "-") if f.get("process") else "Desktop"
+    title = win.sanitize_name(f.get("title", ""), 45).replace("_", "-") if f.get("title") else "Screen"
+    if not include_window:
         title = ""
-    t = template or "Replay_%Y-%m-%d_%H-%M-%S"
+    t = (template or "").strip()
+    # Upgrade legacy default template automatically to the v4 standard
+    if not t or t in ("Replay_{process}_%Y-%m-%d_%H-%M-%S", "Replay_%Y-%m-%d_%H-%M-%S"):
+        t = "Replay_%A_%d-%m-%Y_%H-%M-%S-%f_{process}_{window}"
+    t = t.replace("%f", ms).replace("{ms}", ms).replace("{day}", dt.strftime("%A"))
     if "{process}" not in t:
         t += "_{process}"
     if include_window and title and "{window}" not in t:
         t += "_{window}"
     name = t.replace("{process}", proc).replace("{window}", title)
-    name = datetime.now().strftime(name)
+    name = dt.strftime(name)
     return re.sub(r"_{2,}", "_", name).strip(" ._") or "Replay"
 
 
@@ -803,7 +815,7 @@ ERROR_WORDS = ("error", "failed", "invalid", "cannot", "could not", "no such", "
                "denied", "unsupported")
 WARN_WORDS = ("warning", "dup", "drop", "deprecated", "overrun", "underrun", "late", "discard")
 HARMLESS = ("duplicated output frame", "dup!", "returning internal buffer")
-CAPTURE_LOSS = ("acquirenextframe failed", "887a0026", "dxgi_error_access_lost", "access_lost")
+CAPTURE_LOSS = ("acquirenextframe failed", "887a0026", "dxgi_error_access_lost", "access_lost", "desktop duplication access denied", "failed to configure output pad on parsed_ddagrab")
 FF_LEVELS = {"quiet": -8, "panic": 0, "fatal": 8, "error": 16, "warning": 24, "info": 32,
              "verbose": 40, "debug": 48, "trace": 56}
 
@@ -852,10 +864,19 @@ class Engine:
     # ---- configuration -------------------------------------------------------
     def set_config(self, cfg: dict[str, Any]) -> None:
         self.cfg = dict(cfg)
+        if not self.cfg.get("clip_seconds") and self.cfg.get("save_seconds"):
+            self.cfg["clip_seconds"] = self.cfg["save_seconds"]
         self.c = SimpleNamespace(**self.cfg)
         self.nseg = self.c.buffer_seconds // SEGMENT_SECONDS + 2
         work = Path(self.c.work_dir) if self.c.work_dir else APP_DIR / "Instant Replay"
-        self.seg_dir = Path(self.c.segment_dir) if self.c.segment_dir else work / "Segments"
+        default_sub = "Ring Buffer" if effective_mode(self.cfg) == "ring" else "Segments"
+        if self.c.segment_dir:
+            sd = Path(self.c.segment_dir)
+            if sd.name in ("Segments", "Ring Buffer"):
+                sd = sd.parent / default_sub
+            self.seg_dir = sd
+        else:
+            self.seg_dir = work / default_sub
         self.clip_dir = Path(self.c.clip_dir) if self.c.clip_dir else work / "Clips"
 
     @property
@@ -1044,7 +1065,9 @@ class Engine:
                 self.L.warning(f"the ring needs {need} MB of RAM but only {limit or free} MB may be used "
                                f"(free {free} MB): the ring is kept on disk instead")
                 in_ram = False
-        return ClockRing(None if in_ram else seg_dir / "ring.ts", cap, float(c.buffer_seconds), in_ram)
+        rfmt = getattr(c, "ring_format", "mpegts") or "mpegts"
+        rext = ff.muxer_ext(c.ffmpeg_path, rfmt)
+        return ClockRing(None if in_ram else seg_dir / f"ring.{rext}", cap, float(c.buffer_seconds), in_ram, fmt=rfmt, keyframe_interval=float(getattr(c, "keyframe_seconds", 2.0)))
 
     def _close_ring(self) -> None:
         r, self.ring = self.ring, None
@@ -1065,18 +1088,22 @@ class Engine:
                 if not data:
                     break
                 pend += data
-                if not synced:
-                    i = pend.find(b"\x47")
-                    while i >= 0 and len(pend) > i + 188 and pend[i + 188] != 0x47:
-                        i = pend.find(b"\x47", i + 1)
-                    if i < 0 or len(pend) <= i + 188:
-                        continue
-                    del pend[:i]
-                    synced = True
-                n = len(pend) // 188 * 188
-                if n:
-                    acc += pend[:n]
-                    del pend[:n]
+                if ring.fmt in ("mpegts", "mpegtsraw", "ts"):
+                    if not synced:
+                        i = pend.find(b"\x47")
+                        while i >= 0 and len(pend) > i + 188 and pend[i + 188] != 0x47:
+                            i = pend.find(b"\x47", i + 1)
+                        if i < 0 or len(pend) <= i + 188:
+                            continue
+                        del pend[:i]
+                        synced = True
+                    n = len(pend) // 188 * 188
+                    if n:
+                        acc += pend[:n]
+                        del pend[:n]
+                else:
+                    acc += pend
+                    pend.clear()
                 now = time.monotonic()
                 if len(acc) >= 32768 or (acc and now - t_last >= 0.04):
                     ring.feed(bytes(acc))
@@ -1094,23 +1121,43 @@ class Engine:
         if self.audio:
             self.audio.stop()
         p = self.proc
-        if p and p.poll() is None:
-            if (self._sc or self.c).audio_source != "wasapi":
-                try:
-                    p.stdin.write(b"q")
-                    p.stdin.flush()
-                    p.wait(timeout=6)
-                    self.L.trace("FFmpeg exited after 'q'")
-                    return
-                except Exception:
-                    pass
-            p.terminate()
-            try:
-                p.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                self.L.warning("FFmpeg did not exit after terminate(); killing it")
-                p.kill()
-            self.L.trace(f"FFmpeg ended with code {p.returncode}")
+        if p is not None:
+            if p.poll() is None:
+                if (self._sc or self.c).audio_source != "wasapi":
+                    try:
+                        if p.stdin:
+                            p.stdin.write(b"q")
+                            p.stdin.flush()
+                        p.wait(timeout=6)
+                        self.L.trace("FFmpeg exited after 'q'")
+                    except Exception:
+                        pass
+                if p.poll() is None:
+                    try:
+                        p.terminate()
+                        p.wait(timeout=4)
+                    except subprocess.TimeoutExpired:
+                        self.L.warning("FFmpeg did not exit after terminate(); killing it")
+                        try:
+                            p.kill()
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+                self.L.trace(f"FFmpeg ended with code {p.returncode}")
+            # Explicitly detach/close pipes so Python's GC never triggers BufferedWriter flush OSError(22)
+            for stream_attr in ("stdin", "stdout", "stderr"):
+                st_obj = getattr(p, stream_attr, None)
+                if st_obj is not None:
+                    try:
+                        if hasattr(st_obj, "detach"):
+                            raw_io = st_obj.detach()
+                            if raw_io is not None:
+                                raw_io.close()
+                        else:
+                            st_obj.close()
+                    except Exception:
+                        pass
 
     # ---- FFmpeg output ----------------------------------------------------------------
     def _read_stderr(self, proc: subprocess.Popen) -> None:
@@ -1405,7 +1452,12 @@ class Engine:
                 self.L.exception("monitor loop error")
 
     # ---- saving ---------------------------------------------------------------------------
-    def save_clip(self, seconds: int | None = None, focus: dict | None = None) -> Path | None:
+    def save_clip(self, seconds: int | None = None, focus: dict | None = None, press_pts: float | None = None, press_dt: datetime | None = None) -> Path | None:
+        # Capture exact hotkey-press timestamp BEFORE waiting or running I/O
+        if press_pts is None and self.mode == "ring" and self.ring is not None:
+            press_pts = self.ring.last_time
+        if press_dt is None:
+            press_dt = datetime.now()
         if not self.saving.acquire(blocking=False):
             self.L.warning("save requested while another save is running - ignored")
             return None
@@ -1419,14 +1471,19 @@ class Engine:
             if focus:
                 self.L.info(f"clip attributed to: {focus.get('process', '?')} - '{focus.get('title', '')}' "
                             f"(fullscreen={focus.get('fullscreen')})")
+            want = seconds or getattr(self.c, "clip_seconds", 0) or self.c.save_seconds or self.c.buffer_seconds
+            avail = self.ring.span() if (self.mode == "ring" and self.ring is not None) else self.buffer_filled
+            expected_secs = max(0.5, min(float(want), float(avail) if avail > 0 else float(want)))
             if self.on_save_start:
                 try:
+                    self.on_save_start(expected_secs)
+                except TypeError:
                     self.on_save_start()
                 except Exception:
                     self.L.exception("on_save_start callback failed")
             if self.mode == "ring" and self.ring is not None:
-                return self._save_ring(seconds, focus, t_start)
-            return self._save_segments(seconds, focus, t_start)
+                return self._save_ring(int(want), focus, t_start, press_pts=press_pts, press_dt=press_dt)
+            return self._save_segments(int(want), focus, t_start, press_dt=press_dt)
         except Exception:
             self.L.exception("saving the clip failed")
             return None
@@ -1443,10 +1500,10 @@ class Engine:
                 "-metadata", f"comment=Program: {prog} | Window: {title} | Saved: {datetime.now():%Y-%m-%d %H:%M:%S}",
                 "-metadata", "encoder=Instant Replay"]
 
-    def _new_clip_path(self, focus: dict | None) -> Path:
+    def _new_clip_path(self, focus: dict | None, press_dt: datetime | None = None) -> Path:
         c = self.c
         self.clip_dir.mkdir(parents=True, exist_ok=True)
-        name = expand_clip_name(c.filename_template, focus, True, bool(c.filename_include_window))
+        name = expand_clip_name(c.filename_template, focus, True, bool(c.filename_include_window), now_dt=press_dt)
         return clip_target(self.clip_dir, name, c.container)
 
     def _finish_clip(self, target: Path, length: float, focus: dict | None, t_start: float) -> Path:
@@ -1473,19 +1530,20 @@ class Engine:
         return target
 
     # ---- ring: stream the circular buffer straight into FFmpeg ----------------------------------------
-    def _save_ring(self, seconds: int | None, focus: dict | None, t_start: float) -> Path | None:
+    def _save_ring(self, seconds: int | None, focus: dict | None, t_start: float, press_pts: float | None = None, press_dt: datetime | None = None) -> Path | None:
         c, ring = self.c, self.ring
-        want = seconds or c.save_seconds or c.buffer_seconds
-        snap = ring.snapshot(want)
+        want = seconds or getattr(c, "clip_seconds", 0) or c.save_seconds or c.buffer_seconds
+        snap = ring.snapshot(want, t_end=press_pts)
         if snap is None:
             self.L.warning("save requested but the buffer has no keyframe yet (recording just started?)")
             return None
-        target = self._new_clip_path(focus)
+        target = self._new_clip_path(focus, press_dt=press_dt)
         proc = None
         try:
             self.L.info(f"saving clip: {snap.seconds:.1f}s from the circular buffer ({snap.total / 1e6:.0f} MB, "
-                        f"read straight into FFmpeg)")
-            opts = ["-f", "mpegts", "-probesize", "2000000", "-analyzeduration", "1000000"]
+                        f"read straight into FFmpeg, sliced at hotkey press)")
+            rfmt = getattr(c, "ring_format", "mpegts") or "mpegts"
+            opts = ["-f", rfmt, "-probesize", "2000000", "-analyzeduration", "1000000"]
             cmd = save_argv(self.cfg, Path("pipe:0"), target, [], self._clip_meta_args(focus), opts)
             self.L.trace("save command: " + ff.join_cmdline(cmd))
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -1522,7 +1580,7 @@ class Engine:
                 proc.kill()
 
     # ---- classic segment files (buffer_mode = segments) -----------------------------------------------
-    def _save_segments(self, seconds: int | None, focus: dict | None, t_start: float) -> Path | None:
+    def _save_segments(self, seconds: int | None, focus: dict | None, t_start: float, press_dt: datetime | None = None) -> Path | None:
         c = self.c
         seg_dir = self._s_seg_dir or self.seg_dir
         ext, fmt = self._seg_ext(), seg_format(self._sc or c).lower()
@@ -1542,7 +1600,7 @@ class Engine:
                     f"{'byte join' if byte_join else 'concat demuxer'})")
         joined = seg_dir / f"_join_{datetime.now().strftime('%H%M%S%f')}.{ext if byte_join else 'txt'}"
         input_opts: list[str] = []
-        target = self._new_clip_path(focus)
+        target = self._new_clip_path(focus, press_dt=press_dt)
         try:
             if byte_join:
                 with open(joined, "wb") as out:

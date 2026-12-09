@@ -118,5 +118,53 @@
   "title": "Demon-Slayer：-Kimetsu-no-Yaiba-Entertainment-District-Arc---Episode-10.mp4 - mpv",
   "saved": "2026-10-27T09:32:05",
   "seconds": 300.9
+ },
+ "Replay_Monday_02-11-2026_08-32-22-896_explorer_Screen.mp4": {
+  "process": "explorer.exe",
+  "title": "",
+  "saved": "2026-11-02T08:32:23",
+  "seconds": 6.5
+ },
+ "Replay_Monday_02-11-2026_08-32-38-576_explorer_Screen.mp4": {
+  "process": "explorer.exe",
+  "title": "",
+  "saved": "2026-11-02T08:32:38",
+  "seconds": 22.2
+ },
+ "Replay_Monday_02-11-2026_08-39-52-631_foobar2000_Screen.mp4": {
+  "process": "foobar2000.exe",
+  "title": "",
+  "saved": "2026-11-02T08:39:54",
+  "seconds": 300.3
+ },
+ "Replay_Monday_02-11-2026_08-41-20-830_WindowsTerminal_Windows-PowerShell.mp4": {
+  "process": "WindowsTerminal.exe",
+  "title": "Windows PowerShell",
+  "saved": "2026-11-02T08:41:22",
+  "seconds": 300.5
+ },
+ "Replay_Monday_02-11-2026_08-44-07-262_Gemini_Gemini.mp4": {
+  "process": "Gemini.exe",
+  "title": "Gemini",
+  "saved": "2026-11-02T08:44:09",
+  "seconds": 300.9
+ },
+ "Replay_Monday_02-11-2026_09-01-59-988_Gemini_Gemini.mp4": {
+  "process": "Gemini.exe",
+  "title": "Gemini",
+  "saved": "2026-11-02T09:02:02",
+  "seconds": 300.3
+ },
+ "Replay_Monday_02-11-2026_09-02-19-425_dopus_Clips.mp4": {
+  "process": "dopus.exe",
+  "title": "Clips",
+  "saved": "2026-11-02T09:02:19",
+  "seconds": 4.8
+ },
+ "Replay_Monday_02-11-2026_09-02-26-847_dopus_Clips.mp4": {
+  "process": "dopus.exe",
+  "title": "Clips",
+  "saved": "2026-11-02T09:02:27",
+  "seconds": 12.2
  }
 }

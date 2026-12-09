@@ -17,7 +17,7 @@ from typing import Any
 import pyir_ffmpeg
 from pyir_log import LEVEL_NAMES
 
-CONFIG_VERSION = 3
+CONFIG_VERSION = 4
 SEGMENT_SECONDS = 5          # fixed: keyframes are forced on this grid
 
 
@@ -70,10 +70,13 @@ SETTINGS: list[Setting] = [
     Setting("save_seconds", 0, "seconds to save per hotkey press (0 = whole buffer)", "output",
             minimum=0, maximum=7200),
     Setting("hotkey", "alt+f10", "save-clip hotkey, e.g. alt+f10", "output"),
-    Setting("filename_template", "Replay_{process}_%Y-%m-%d_%H-%M-%S",
+    Setting("filename_template", "Replay_%A_%d-%m-%Y_%H-%M-%S-%f_{process}_{window}",
             "clip file name, no extension. strftime codes and {process} / {window} (the program that "
             "had the focus when you saved) are allowed", "output"),
-    Setting("container", "mp4", "clip container", "output", choices=("mp4", "mkv")),
+    Setting("container", "mp4", "clip container", "output", choices=("mp4", "mkv", "mov", "webm", "avi", "ts", "nut")),
+    Setting("ring_format", "mpegts", "ring buffer stream container (mpegts recommended; matroska, nut, mp4 also supported)", "output", choices=("mpegts", "matroska", "nut", "mp4")),
+    Setting("clip_video_codec", "copy", "video codec when saving clips (copy = instant lossless stream copy, or specify h264_nvenc, libx264, etc.)", "output"),
+    Setting("clip_seconds", 60, "target clip duration in seconds when saving (independent of total buffer_seconds; 0 = save entire buffer)", "output", minimum=0, maximum=7200),
     Setting("buffer_mode", "ring", "rolling buffer: ring = one continuous circular buffer that lets the oldest "
             "data go bit by bit, never in 5-second jumps (recommended, MPEG-TS); segments = classic segment "
             "files (needed for other containers)", "output", choices=("ring", "segments")),
@@ -221,7 +224,15 @@ SETTINGS: list[Setting] = [
             minimum=0, maximum=15),
     Setting("dashboard_opacity", 1.0, "dashboard transparency: 1.0 = solid, lower = see-through",
             "dashboard", minimum=0.3, maximum=1.0),
-    Setting("dashboard_bg_color", "#0b0d11", "dashboard background colour", "dashboard", pattern=HEX),
+    Setting("dashboard_bg_color", "#0a0b10", "dashboard background colour", "dashboard", pattern=HEX),
+    Setting("dashboard_accent_color", "#00f0ff", "dashboard neon accent colour", "dashboard", pattern=HEX),
+    Setting("gui_accent_color", "#fcee0a", "main GUI Cyberpunk accent colour", "system", pattern=HEX),
+    Setting("tray_icon_color", "#ff003c", "system tray active recording colour", "system", pattern=HEX),
+    Setting("gfx_aa_mode", "MSAA 4x", "2.5D HUD Anti-Aliasing mode (Off, FXAA, SMAA, MSAA 2x, MSAA 4x, MSAA 8x)", "system", choices=("Off", "FXAA", "SMAA", "MSAA 2x", "MSAA 4x", "MSAA 8x")),
+    Setting("gfx_aniso_level", "16x", "Anisotropic thumbnail mipmap filtering level", "system", choices=("1x", "2x", "4x", "8x", "16x")),
+    Setting("gfx_hud_tilt", 2.5, "2.5D Cyberpunk diegetic HUD perspective tilt angle (degrees)", "system", minimum=0.0, maximum=8.0),
+    Setting("gfx_chromatic_aberration", True, "enable Cyberpunk 2077 RGB chromatic aberration edge split", "system"),
+    Setting("gfx_scanlines", True, "enable subtle CRT optics scanline overlay on HUD panels", "system"),
     Setting("dashboard_fade_in_ms", 220, "dashboard fade-in time (0 = instant)", "dashboard",
             minimum=0, maximum=3000),
     Setting("dashboard_fade_out_ms", 220, "dashboard fade-out time (0 = instant)", "dashboard",
@@ -231,9 +242,8 @@ SETTINGS: list[Setting] = [
     Setting("dashboard_sort", "newest", "default sort order", "dashboard",
             choices=("newest", "oldest", "largest")),
     Setting("dashboard_volume", 70, "initial player volume (%)", "dashboard", minimum=0, maximum=100),
-    Setting("player_backend", "auto", "video player used inside the dashboard: auto = Qt default, ffmpeg = Qt's "
-            "FFmpeg backend, windows = Windows Media Foundation (needs a restart)", "dashboard",
-            choices=("auto", "ffmpeg", "windows")),
+    Setting("player_backend", "universal", "video player used inside the dashboard: universal = libmpv/libvlc/embedded HWND universal engine + Qt fallback, auto = Qt default, ffmpeg = Qt FFmpeg, windows = WMF", "dashboard",
+            choices=("universal", "auto", "ffmpeg", "windows")),
     Setting("dashboard_external_fallback", True, "when a clip cannot be played in the dashboard even after the "
             "automatic retries, open it in the default player", "dashboard"),
     Setting("dashboard_capture_keys", True, "while the dashboard is open over a fullscreen game, use "
@@ -268,7 +278,7 @@ SETTINGS: list[Setting] = [
     Setting("notifier_fade_out_ms", 450, "overlay fade-out time", "notifier", minimum=0, maximum=3000),
     Setting("notifier_show_process", True, "show the focused program's name in the overlay", "notifier"),
     Setting("notifier_corner_radius", 12, "overlay corner radius (px)", "notifier", minimum=0, maximum=40),
-    Setting("notifier_accent", "#3ecf8e", "overlay accent colour", "notifier", pattern=HEX),
+    Setting("notifier_accent", "#fcee0a", "overlay accent colour", "notifier", pattern=HEX),
     Setting("notifier_click_action", "dashboard", "what clicking the overlay does", "notifier",
             choices=("dashboard", "folder", "none")),
     # ---- automatic mode ------------------------------------------------------------
@@ -281,6 +291,7 @@ SETTINGS: list[Setting] = [
     Setting("auto_stop_delay", 10, "seconds to keep recording after the program closed", "auto",
             minimum=0, maximum=600),
     Setting("auto_poll_interval", 2, "seconds between program checks", "auto", minimum=1, maximum=30),
+    Setting("process_profiles", '[{"process": "cs2.exe", "auto_record": true, "buffer_seconds": 300, "clip_seconds": 60, "gui_accent_color": "#fcee0a", "dashboard_bg_color": "#0a0b10", "dashboard_accent_color": "#00f0ff", "notifier_accent": "#fcee0a", "tray_icon_color": "#ff003c"}, {"process": "cyberpunk2077.exe", "auto_record": true, "buffer_seconds": 600, "clip_seconds": 90, "gui_accent_color": "#00f0ff", "dashboard_bg_color": "#0d0914", "dashboard_accent_color": "#fcee0a", "notifier_accent": "#ff003c", "tray_icon_color": "#00f0ff"}, {"process": "dota2.exe", "auto_record": true, "buffer_seconds": 300, "clip_seconds": 45, "gui_accent_color": "#ff003c", "dashboard_bg_color": "#0a0d12", "dashboard_accent_color": "#3ecf8e", "notifier_accent": "#3ecf8e", "tray_icon_color": "#fcee0a"}]', "JSON list of per-process profiles (process, auto_record, buffer_seconds, clip_seconds, gui_accent_color, dashboard_bg_color, dashboard_accent_color, notifier_accent, tray_icon_color)", "auto"),
 ]
 SCHEMA: dict[str, Setting] = {s.key: s for s in SETTINGS}
 LEGACY_KEYS = {"ffmpeg_path", "ffprobe_path", "tag_focused_window"}       # replaced by ffmpeg_source / ffmpeg_dir
@@ -293,7 +304,7 @@ RESTART_KEYS = frozenset({
     "preset", "tune", "profile", "zero_copy", "extra_video_args", "audio_source", "audio_device",
     "follow_default_audio", "audio_follow_interval", "dshow_device", "audio_codec", "audio_bitrate",
     "audio_sample_rate", "audio_channels", "audio_gain_db", "audio_offset_ms", "extra_audio_args",
-    "record_cmd_override", "segment_format", "buffer_mode", "ring_storage", "ring_size_mb", "keyframe_seconds",
+    "record_cmd_override", "segment_format", "ring_format", "buffer_mode", "ring_storage", "ring_size_mb", "keyframe_seconds",
     "encoder_threads", "filter_threads", "gpu_encoder_index", "ram_limit_mb", "capture_retry", "capture_retry_max", "capture_stall_seconds",
 })
 
@@ -523,3 +534,28 @@ def save_config(cfg: dict[str, Any], path: Path) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def parse_profiles(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return validated list of per-process profile dicts from cfg['process_profiles']."""
+    raw = cfg.get("process_profiles", "[]")
+    try:
+        items = json.loads(raw) if isinstance(raw, str) else list(raw)
+    except Exception:
+        items = []
+    out: list[dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict) or not it.get("process"):
+            continue
+        out.append({
+            "process": str(it["process"]).strip().lower(),
+            "auto_record": bool(it.get("auto_record", True)),
+            "buffer_seconds": max(10, int(it.get("buffer_seconds", cfg.get("buffer_seconds", 300)))),
+            "clip_seconds": max(0, int(it.get("clip_seconds", cfg.get("clip_seconds", 60)))),
+            "gui_accent_color": str(it.get("gui_accent_color", cfg.get("gui_accent_color", "#fcee0a"))),
+            "dashboard_bg_color": str(it.get("dashboard_bg_color", cfg.get("dashboard_bg_color", "#0a0b10"))),
+            "dashboard_accent_color": str(it.get("dashboard_accent_color", cfg.get("dashboard_accent_color", "#00f0ff"))),
+            "notifier_accent": str(it.get("notifier_accent", cfg.get("notifier_accent", "#fcee0a"))),
+            "tray_icon_color": str(it.get("tray_icon_color", cfg.get("tray_icon_color", "#ff003c"))),
+        })
+    return out

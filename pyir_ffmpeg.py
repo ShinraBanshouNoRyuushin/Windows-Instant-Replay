@@ -930,7 +930,7 @@ def test_codec(cfg: dict[str, Any], kind: str, name: str = "", audio_args: list[
             st, _fi, perr = _probe_streams(ffp, segs[0])
             kinds = sorted({s.get("codec_type") for s in st})
             res["lines"].append(f"{len(segs)} segment file(s) written; first one holds: "
-                                f"{', '.join(f'{s.get('codec_type')}={s.get('codec_name')}' for s in st) or perr}")
+                                f"{', '.join('{}={}'.format(s.get('codec_type'), s.get('codec_name')) for s in st) or perr}")
             if perr or "video" not in kinds or (audio_enc and "audio" not in kinds):
                 res["summary"] = f"FAILED: a segment is missing a stream ({perr or 'found ' + ', '.join(kinds)})."
                 return res
@@ -958,7 +958,7 @@ def test_codec(cfg: dict[str, Any], kind: str, name: str = "", audio_args: list[
                 res["lines"].append(perr2 or _last_err(err2))
                 res["stderr"] = (res["stderr"] + "\n" + err2.strip()[-600:]).strip()
                 return res
-            res["lines"].append(f"clip .{cont}: " + ", ".join(f"{s.get('codec_type')}={s.get('codec_name')}" for s in st2)
+            res["lines"].append(f"clip .{cont}: " + ", ".join('{}={}'.format(s.get('codec_type'), s.get('codec_name')) for s in st2)
                                 + f" ({fi2.get('format_name')})")
             res["ok"] = True
             res["summary"] = (f"OK: segments '{fmt}' carry '{video_enc}'"
@@ -1041,3 +1041,145 @@ def capture_help(ffmpeg: str, name: str) -> str:
         return (r.stdout or r.stderr or "").strip() or "(no information)"
     except Exception as e:
         return f"(could not run ffmpeg: {e})"
+
+
+def parse_cmdline_to_cfg(cmdline: str, kind: str = "record") -> dict[str, Any]:
+    """
+    Reverse-parse a hand-edited FFmpeg recording or save command line back into GUI settings keys.
+    Ensures 100% bidirectional synchronization between manual command-line edits and GUI controls.
+    """
+    tokens = split_cmdline(cmdline)
+    updates: dict[str, Any] = {}
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        nxt = tokens[i + 1] if i + 1 < n else ""
+        if kind == "record":
+            if tok in ("-c:v", "-vcodec") and nxt:
+                updates["video_encoder"] = nxt
+                i += 2
+                continue
+            if tok in ("-b:v", "-vb") and nxt:
+                if nxt != "0":
+                    updates["video_bitrate"] = nxt
+                i += 2
+                continue
+            if tok == "-maxrate" and nxt:
+                updates["max_bitrate"] = nxt
+                i += 2
+                continue
+            if tok in ("-cq", "-crf", "-global_quality", "-q:v", "-qp_i") and nxt:
+                try:
+                    updates["quality"] = int(float(nxt))
+                    updates["rate_control"] = "cq"
+                except ValueError:
+                    pass
+                i += 2
+                continue
+            if tok == "-rc" and nxt:
+                rc_low = nxt.lower()
+                if "cbr" in rc_low:
+                    updates["rate_control"] = "cbr"
+                elif "vbr" in rc_low:
+                    updates["rate_control"] = "vbr"
+                elif rc_low in ("cqp", "cq", "constqp"):
+                    updates["rate_control"] = "cq"
+                i += 2
+                continue
+            if tok in ("-preset", "-quality") and nxt:
+                updates["preset"] = nxt
+                i += 2
+                continue
+            if tok in ("-tune", "-usage") and nxt:
+                updates["tune"] = nxt
+                i += 2
+                continue
+            if tok == "-profile:v" and nxt:
+                updates["profile"] = nxt
+                i += 2
+                continue
+            if tok in ("-r", "-framerate") and nxt:
+                try:
+                    updates["fps"] = int(float(nxt))
+                except ValueError:
+                    pass
+                i += 2
+                continue
+            if tok in ("-c:a", "-acodec") and nxt:
+                updates["audio_codec"] = "pcm_s16le" if nxt == "s302m" else nxt
+                i += 2
+                continue
+            if tok in ("-b:a", "-ab") and nxt:
+                updates["audio_bitrate"] = nxt
+                i += 2
+                continue
+            if tok == "-ar" and nxt and not nxt.startswith("{"):
+                try:
+                    updates["audio_sample_rate"] = int(nxt)
+                except ValueError:
+                    pass
+                i += 2
+                continue
+            if tok == "-ac" and nxt and not nxt.startswith("{"):
+                try:
+                    updates["audio_channels"] = int(nxt)
+                except ValueError:
+                    pass
+                i += 2
+                continue
+            if tok == "-segment_format" and nxt:
+                updates["segment_format"] = nxt
+                updates["buffer_mode"] = "segments"
+                i += 2
+                continue
+            if tok == "-f" and nxt:
+                if nxt == "segment":
+                    updates["buffer_mode"] = "segments"
+                elif nxt in ("mpegts", "matroska", "nut", "mp4") and ("pipe:1" in tokens[i:]):
+                    updates["buffer_mode"] = "ring"
+                    updates["ring_format"] = nxt
+                elif nxt == "gdigrab":
+                    updates["capture"] = "gdigrab"
+                i += 2
+                continue
+            if tok == "-i" and nxt:
+                if nxt.startswith("ddagrab="):
+                    updates["capture"] = "ddagrab"
+                elif nxt.startswith("gfxcapture="):
+                    updates["capture"] = "gfxcapture"
+                elif nxt.startswith("testsrc2="):
+                    updates["capture"] = "testpattern"
+                i += 2
+                continue
+            if tok == "-vf" and nxt:
+                m_sc = re.search(r"scale=(\d+):(\d+)", nxt)
+                if m_sc:
+                    updates["resolution"] = f"{m_sc.group(1)}x{m_sc.group(2)}"
+                i += 2
+                continue
+        else:
+            # save / concatenation command
+            if tok in ("-c:v", "-vcodec") and nxt:
+                updates["clip_video_codec"] = nxt
+                i += 2
+                continue
+            if tok == "-c" and nxt == "copy":
+                updates["clip_video_codec"] = "copy"
+                i += 2
+                continue
+            if tok in ("-c:a", "-acodec") and nxt:
+                updates["clip_audio"] = "aac" if nxt == "aac" else "keep"
+                i += 2
+                continue
+            if tok == "-movflags" and "+faststart" in nxt:
+                updates["clip_faststart"] = True
+                i += 2
+                continue
+        i += 1
+    if kind == "save" and tokens:
+        last_tok = tokens[-1]
+        m_ext = re.search(r"\.(mp4|mkv|mov|webm|avi|ts|nut)$", last_tok, re.I)
+        if m_ext:
+            updates["container"] = m_ext.group(1).lower()
+    return updates

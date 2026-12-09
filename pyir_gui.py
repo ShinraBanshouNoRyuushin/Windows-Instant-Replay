@@ -28,6 +28,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from pyir_log import boot_early, describe_report, export_logs_by_levels, hub
+boot_early()
 from PySide6.QtCore import QLockFile, QObject, Qt, QTimer, Signal, Slot, QtMsgType, qInstallMessageHandler
 from PySide6.QtGui import (QAction, QColor, QFont, QFontDatabase, QKeySequence, QPalette, QPixmap, QTextCharFormat,
                            QTextCursor)
@@ -41,11 +43,10 @@ import pyir_ffmpeg as ff
 import pyir_resources as rs
 import pyir_win as win
 from pyir_hotkeys import HotkeyManager
-from pyir_log import describe_report, hub
 from pyir_overlays import ClipToast, Dashboard
 from pyir_widgets import (C_ACCENT, C_BG, C_ERR, C_MUTED, C_OK, C_TEXT, C_WARN, STYLE, CodecCombo, CommandEditor,
-                          DownloadDialog, FFmpegSetupDialog, HelpPanel, HotkeyEdit, PathEdit, ProcessListEditor,
-                          ResponsiveScroll, SettingsForm, group, guard_wheel, kb_to_qt, label_for, make_icon, make_tray_icon, app_icon,
+                          DownloadDialog, FFmpegSetupDialog, HelpPanel, HotkeyEdit, LogLevelExportPopup, PathEdit, ProcessListEditor,
+                          ProfileManagerWidget, ResponsiveScroll, SettingsForm, group, guard_wheel, kb_to_qt, label_for, make_icon, make_tray_icon, app_icon,
                           note_label, open_path, shrinkable)
 
 L = hub.logger("gui")
@@ -132,11 +133,11 @@ class MediaTab(QWidget):
         f_aud.addRow(self.audio_warn)
 
         g_out, f_out = group("Buffer and clip output")
-        for k in ("buffer_seconds", "buffer_mode", "keyframe_seconds", "ring_storage", "ring_size_mb"):
+        for k in ("buffer_seconds", "clip_seconds", "buffer_mode", "ring_format", "keyframe_seconds", "ring_storage", "ring_size_mb"):
             form.row(f_out, k)
         self.ring_note = note_label("", "infobox")
         f_out.addRow(self.ring_note)
-        for k in ("save_seconds", "container", "clip_faststart", "clip_audio", "filename_template",
+        for k in ("save_seconds", "container", "clip_video_codec", "clip_faststart", "clip_audio", "filename_template",
                   "filename_include_window", "embed_metadata", "clip_retention_count", "clip_retention_gb",
                   "notify_sound"):
             form.row(f_out, k)
@@ -164,6 +165,8 @@ class MediaTab(QWidget):
                       self.ed_rec.changed)
         form.register("save_cmd_override", self.ed_save, self.ed_save.override, self.ed_save.set_override,
                       self.ed_save.changed)
+        self.ed_rec.apply_to_gui.connect(lambda txt: self._apply_cmd_to_gui(txt, "record"))
+        self.ed_save.apply_to_gui.connect(lambda txt: self._apply_cmd_to_gui(txt, "save"))
         v.addWidget(self.ed_rec)
         v.addWidget(self.ed_save)
 
@@ -212,6 +215,24 @@ class MediaTab(QWidget):
                 n += 1
         return n
 
+    def _apply_cmd_to_gui(self, cmd_text: str, kind: str) -> None:
+        """Parse manual FFmpeg command edits and update the corresponding GUI controls."""
+        updates = ff.parse_cmdline_to_cfg(cmd_text, kind)
+        applied = []
+        for k, val in updates.items():
+            if k in self.form.w:
+                try:
+                    self.form.set_value(k, val)
+                    applied.append(f"{k}={val}")
+                except Exception:
+                    pass
+        if applied:
+            self.form.changed.emit()
+            target_ed = self.ed_rec if kind == "record" else self.ed_save
+            target_ed.notice.setText("⇄ Applied to GUI: " + ", ".join(applied))
+            target_ed.notice.setVisible(True)
+            QTimer.singleShot(5000, lambda: target_ed.notice.setVisible(False))
+
     def set_capture_note(self, text: str) -> None:
         self.cap_note.setText(text)
 
@@ -236,10 +257,12 @@ class MediaTab(QWidget):
         f.w["zero_copy"].setEnabled(cap in ("ddagrab", "gfxcapture") and "nvenc" in enc)
         f.w["capture_retry_max"].setEnabled(cfg["capture_retry"])
         ring = core.effective_mode(cfg) == "ring"
-        for k in ("keyframe_seconds", "ring_storage", "ring_size_mb"):
-            f.w[k].setEnabled(ring)
+        for k in ("keyframe_seconds", "ring_storage", "ring_size_mb", "ring_format"):
+            if k in f.w:
+                f.w[k].setEnabled(ring)
         self.cc_seg.setEnabled(not ring)
         self.cc_seg.btn_test.setEnabled(not ring)
+        self.ed_save.setVisible(not ring)
         cap = core.ring_capacity_bytes(cfg) / 1048576
         if cfg["buffer_mode"] == "ring" and not ring:
             self.ring_note.setText("A custom recording command that does not write to pipe:1 is active, so the "
@@ -287,9 +310,11 @@ class SystemTab(QWidget):
         self.scan_done.connect(self._on_scan)
         self._scanning = False
 
-        g1, f1 = group("Behaviour")
+        g1, f1 = group("Behaviour & Cyberpunk 2077 2.5D HUD Graphics")
         for k in ("record_on_launch", "close_to_tray", "start_minimized", "start_with_windows",
-                  "tray_notifications", "tray_animation", "tray_anim_period_ms"):
+                  "tray_notifications", "tray_animation", "tray_anim_period_ms",
+                  "gui_accent_color", "tray_icon_color", "gfx_aa_mode", "gfx_aniso_level",
+                  "gfx_hud_tilt", "gfx_chromatic_aberration", "gfx_scanlines"):
             form.row(f1, k)
 
         g2, f2 = group("Hotkeys")
@@ -378,10 +403,10 @@ class SystemTab(QWidget):
         row_p.addWidget(bt2)
         f5.addRow(row_p)
 
-        g6, f6 = group("Dashboard overlay")
-        for k in ("dashboard_monitor", "dashboard_opacity", "dashboard_bg_color", "dashboard_fade_in_ms",
-                  "dashboard_fade_out_ms", "dashboard_thumb_size", "dashboard_sort", "dashboard_volume",
-                  "player_backend", "dashboard_external_fallback"):
+        g6, f6 = group("Dashboard overlay (Universal Video Player)")
+        for k in ("dashboard_monitor", "dashboard_opacity", "dashboard_bg_color", "dashboard_accent_color",
+                  "dashboard_fade_in_ms", "dashboard_fade_out_ms", "dashboard_thumb_size", "dashboard_sort",
+                  "dashboard_volume", "player_backend", "dashboard_external_fallback"):
             form.row(f6, k)
         f6.addRow(note_label("Player backend: leave on auto. If clips do not play inside the dashboard, try "
                              "'windows' (Windows Media Foundation) or 'ffmpeg' and restart the program. When a clip "
@@ -401,14 +426,18 @@ class SystemTab(QWidget):
                              "re-centre the cursor every frame. 'Fullscreen Windowed' mode avoids all of this.",
                              "infobox"))
 
-        g8, f8 = group("Automatic mode (record only while a program runs)")
+        g8, f8 = group("Process Profiling & Per-Game Colors (replaces standalone Automatic Mode)")
         form.row(f8, "auto_mode")
-        f8.addRow(note_label("With automatic mode on, Instant Replay stays OFF until one of these programs is running, "
-                             "starts by itself and stops again after the program closes.", "infobox"))
+        f8.addRow(note_label("Define per-process profiles with custom Buffer Size, Clip Size, Auto-Record toggle, and "
+                             "per-application GUI / Dashboard / Pop-up / Tray colors.", "infobox"))
+        self.prof_mgr = ProfileManagerWidget()
+        form.register("process_profiles", self.prof_mgr, self.prof_mgr.value, self.prof_mgr.set_value,
+                      self.prof_mgr.changed)
+        f8.addRow(self.prof_mgr)
         self.proc_edit = ProcessListEditor()
         form.register("auto_processes", self.proc_edit, self.proc_edit.value, self.proc_edit.set_value,
                       self.proc_edit.changed)
-        f8.addRow(self.proc_edit)
+        self.proc_edit.setVisible(False)
         for k in ("auto_start_delay", "auto_stop_delay", "auto_poll_interval"):
             form.row(f8, k)
 
@@ -460,7 +489,7 @@ class SystemTab(QWidget):
             "makes FFmpeg fail to start - use the Test button next to the video codec after changing it.", "warnbox"))
 
         g9, f9 = group("Folders")
-        for key, ph in (("work_dir", "<tool directory>/Instant Replay"), ("segment_dir", "<working folder>/Segments"),
+        for key, ph in (("work_dir", "<tool directory>/Instant Replay"), ("segment_dir", "<working folder>/Ring Buffer (or Segments)"),
                         ("clip_dir", "<working folder>/Clips")):
             p = PathEdit("dir", ph)
             form.register(key, p, p.value, p.set_value, p.changed)
@@ -648,21 +677,29 @@ class LogTab(QWidget):
             self._fmts[lv] = f
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
+        self._allowed_levels: set[str] = {"ERROR", "WARNING", "INFO", "TRACE"}
         bar = QHBoxLayout()
-        bar.addWidget(QLabel("Show:"))
+        bar.addWidget(QLabel("Levels & Export:"))
+        self.btn_levels = QPushButton("☑ Levels (ERROR, WARN, INFO, TRACE) ▾")
+        self.btn_levels.setObjectName("primary")
+        self.btn_levels.setToolTip("Open multi-level checkbox selector with Individual/Accumulated & [A] Archive exporter")
+        self.level_popup = LogLevelExportPopup(self)
+        self.level_popup.filter_changed.connect(self._on_levels_checked)
+        self.level_popup.export_triggered.connect(self._on_export_levels)
+        self.btn_levels.clicked.connect(self._show_level_popup)
         self.combo = QComboBox()
         for text, data in self.FILTER_CHOICES:
             self.combo.addItem(text, data)
         shrinkable(self.combo, 10)
         guard_wheel(self.combo)
-        self.combo.setToolTip("Display filter only. The level that is recorded in the log file is set in "
-                              "System Settings.")
+        self.combo.setToolTip("Quick minimum-level filter")
         self.combo.currentIndexChanged.connect(self._filter_changed)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search text…")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._search_changed)
         self.search.setMinimumWidth(80)
+        bar.addWidget(self.btn_levels)
         bar.addWidget(self.combo)
         bar.addWidget(self.search, 1)
         lay.addLayout(bar)
@@ -702,8 +739,31 @@ class LogTab(QWidget):
         self._rerender()
         self._update_status()
 
+    def _show_level_popup(self) -> None:
+        pos = self.btn_levels.mapToGlobal(self.btn_levels.rect().bottomLeft())
+        self.level_popup.move(pos)
+        self.level_popup.show()
+
+    def _on_levels_checked(self, levels: list[str]) -> None:
+        self._allowed_levels = set(levels)
+        self.btn_levels.setText(f"☑ Levels ({', '.join(levels)}) ▾")
+        self._rerender()
+
+    def _on_export_levels(self, levels: list[str], mode: str, do_archive: bool) -> None:
+        try:
+            res = export_logs_by_levels(core.APP_DIR, levels, mode=mode, do_archive=do_archive)
+            L.info(f"exported logs ({mode}, archive={do_archive}, levels={levels}) -> {res['path']}")
+            QMessageBox.information(
+                self, "Log Export Complete",
+                f"Mode: {mode}\nArchive (.zip): {'Yes' if do_archive else 'No (Folder)'}\n"
+                f"Levels: {', '.join(levels)}\n\nSaved to:\n{res['path']}"
+            )
+        except Exception as e:
+            L.exception("log export failed")
+            QMessageBox.warning(self, "Log Export Failed", str(e))
+
     def _passes(self, e: tuple) -> bool:
-        if core.LEVELS[e[1]] < self._min:
+        if e[1] not in self._allowed_levels or core.LEVELS[e[1]] < self._min:
             return False
         return not self._search or self._search in (e[2] + " " + str(e[4])).lower()
 
@@ -782,7 +842,7 @@ class Bridge(QObject):
     hotkey_save = Signal(object)
     hotkey_dash = Signal()
     hotkey_toggle = Signal()
-    save_started = Signal()
+    save_started = Signal(float)
     ffmpeg_ver = Signal()
     codec_test_done = Signal(object)
     dash_key = Signal(str)
@@ -843,11 +903,16 @@ class MainWindow(QMainWindow):
         self.engine.focus_provider = self.focus.snapshot
         self.engine.on_state = lambda s, m: b.engine_state.emit(s, m)
         self.engine.on_clip = lambda p, secs: b.engine_clip.emit(str(p), float(secs))
-        self.engine.on_save_start = lambda: b.save_started.emit()
+        self.engine.on_save_start = lambda secs=0.0: b.save_started.emit(float(secs))
         self.engine.on_stats = lambda st: b.engine_stats.emit(dict(st))
-        self.watcher = core.ProcessWatcher(lambda: core.parse_process_list(self.cfg["auto_processes"]),
-                                           lambda: self.cfg["auto_poll_interval"],
-                                           lambda a, n: b.proc_changed.emit(a, n))
+        self.watcher = core.ProcessWatcher(
+            lambda: list(dict.fromkeys(
+                core.parse_process_list(self.cfg["auto_processes"]) +
+                [p["process"] for p in core.parse_profiles(self.cfg) if p.get("auto_record", True)]
+            )),
+            lambda: self.cfg["auto_poll_interval"],
+            lambda a, n: b.proc_changed.emit(a, n)
+        )
         self.toast = ClipToast()
         self.toast.activated.connect(self._toast_clicked)
         self.status_toast = ClipToast()
@@ -1334,7 +1399,8 @@ class MainWindow(QMainWindow):
         self.enabled = not self.enabled
         L.info(f"Instant Replay turned {'ON' if self.enabled else 'OFF'} by the user")
         self.reconcile()
-        self._toggle_popup(self.enabled)
+        # Verify true live state after reconciliation so rapid hotkey presses never show inverted pop-ups (Req 13)
+        QTimer.singleShot(80, lambda: self._toggle_popup(bool(self.enabled and (self.want_recording() or self.engine.running))))
 
     def _toggle_popup(self, on: bool, preview: bool = False) -> None:
         """Pop-up 'Recording ON / OFF' (same look and animation as every other pop-up)."""
@@ -1361,13 +1427,14 @@ class MainWindow(QMainWindow):
         self.status_toast.show_status(self.cfg, title, text, color, f"{hk} turns recording {'off' if on else 'on'}",
                                       float(self.cfg["toggle_popup_duration"]))
 
-    @Slot()
-    def _on_save_started(self) -> None:
-        """The hotkey was pressed: show at once that the clip is being written."""
+    @Slot(float)
+    def _on_save_started(self, expected_secs: float = 0.0) -> None:
+        """The hotkey was pressed: show at once the exact captured duration being written (Req 12)."""
         if not self.cfg["save_popup_start"] or self._overlay_allowed() != "show":
             return
-        self.status_toast.show_status(self.cfg, "●  Saving clip …", f"Writing the last {self.cfg['buffer_seconds']} s",
-                                      C_ACCENT, "", 1.6)
+        secs_shown = expected_secs if expected_secs > 0 else float(self.cfg.get("clip_seconds") or self.cfg["buffer_seconds"])
+        self.status_toast.show_status(self.cfg, "●  Saving clip …", f"Writing the last {secs_shown:.1f} s",
+                                      self.cfg.get("notifier_accent", C_ACCENT), "", 1.6)
 
     def preview_status(self) -> None:
         cfg = self.collect_all()
@@ -1396,17 +1463,43 @@ class MainWindow(QMainWindow):
             self._ctl_pool.submit(self.engine.stop)
         self.refresh_state_ui()
 
-    def save_clip_now(self, focus=None) -> None:
+    def save_clip_now(self, payload=None) -> None:
         if self.engine.state not in ("recording", "recovering"):
             L.warning("save requested but Instant Replay is not recording")
             return
-        L.info("save clip requested")
-        threading.Thread(target=self.engine.save_clip, kwargs={"focus": focus}, name="save-clip",
-                         daemon=True).start()
+        if isinstance(payload, dict) and "_press_dt" in payload:
+            focus = payload.get("focus")
+            press_pts = payload.get("_press_pts")
+            press_dt = payload.get("_press_dt")
+        else:
+            focus = payload
+            press_pts = self.engine.ring.last_time if (self.engine.mode == "ring" and self.engine.ring) else None
+            press_dt = datetime.now()
+        L.info(f"save clip requested (press_pts={press_pts}, press_dt={press_dt:%H:%M:%S.%f})")
+        threading.Thread(
+            target=self.engine.save_clip,
+            kwargs={"focus": focus, "press_pts": press_pts, "press_dt": press_dt},
+            name="save-clip",
+            daemon=True,
+        ).start()
 
     @Slot(bool, str)
     def _on_proc_changed(self, active: bool, name: str) -> None:
         self.proc_active = active
+        if active and name:
+            # Apply per-process profile colors and buffer/clip sizes dynamically (Req 2 & 3)
+            for prof in core.parse_profiles(self.cfg):
+                if prof["process"] == name.lower():
+                    self.cfg["buffer_seconds"] = prof["buffer_seconds"]
+                    self.cfg["clip_seconds"] = prof["clip_seconds"]
+                    self.cfg["gui_accent_color"] = prof["gui_accent_color"]
+                    self.cfg["dashboard_bg_color"] = prof["dashboard_bg_color"]
+                    self.cfg["dashboard_accent_color"] = prof["dashboard_accent_color"]
+                    self.cfg["notifier_accent"] = prof["notifier_accent"]
+                    self.cfg["tray_icon_color"] = prof["tray_icon_color"]
+                    self.engine.set_config(self.cfg)
+                    L.info(f"applied process profile for {name}: buffer={prof['buffer_seconds']}s, clip={prof['clip_seconds']}s")
+                    break
         if active:
             self._grace_active = False
             delay = int(self.cfg["auto_start_delay"])
@@ -1653,7 +1746,11 @@ class MainWindow(QMainWindow):
             return ["global hotkeys are not available (Windows only)"]
         # the focused program is captured at the moment of the key press, not later
         for name, key, cb, what in (
-                ("save", self.cfg["hotkey"], lambda: self.bridge.hotkey_save.emit(self.focus.snapshot()), "save clip"),
+                ("save", self.cfg["hotkey"], lambda: self.bridge.hotkey_save.emit({
+                    "focus": self.focus.snapshot(),
+                    "_press_pts": self.engine.ring.last_time if (self.engine.mode == "ring" and self.engine.ring) else None,
+                    "_press_dt": datetime.now(),
+                }), "save clip"),
                 ("toggle", self.cfg["toggle_hotkey"], lambda: self.bridge.hotkey_toggle.emit(), "recording on / off"),
                 ("dashboard", self.cfg["dashboard_hotkey"], lambda: self.bridge.hotkey_dash.emit(), "dashboard")):
             err = self.hotkeys.set(name, key, cb)
@@ -1964,8 +2061,10 @@ def main() -> int:
     cfg, notes, existed = core.load_config(core.CONFIG_PATH)
     if cfg["player_backend"] != "auto":                    # must be set before QtMultimedia is first used
         os.environ["QT_MEDIA_BACKEND"] = cfg["player_backend"]
-    # logging first, so that everything that happens afterwards is recorded
-    hub.start(core.LOG_PATH, cfg["log_level"], core.log_options(cfg))
+    # boot_early() already started logging before Qt import; apply user's configured level & rotation options
+    hub.configure(core.log_options(cfg))
+    hub._level_name = cfg["log_level"]
+    hub._level = core.LEVELS.get(cfg["log_level"], core.LEVELS["INFO"])
     core.install_excepthooks()
     qInstallMessageHandler(qt_message_handler)
     try:                                       # the config file exists from the first moment

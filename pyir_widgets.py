@@ -35,10 +35,10 @@ from pyir_settings import HEX, SCHEMA
 
 L = hub.logger("gui")
 
-# --------------------------------------------------------------------------- theme
-C_BG, C_PANEL, C_BORDER = "#14161a", "#1b1e25", "#2b303c"
-C_TEXT, C_MUTED, C_ACCENT = "#e6e8ee", "#8b92a5", "#4f82f5"
-C_OK, C_WARN, C_ERR = "#3ecf8e", "#ffb347", "#ff5c6c"
+# --------------------------------------------------------------------------- Cyberpunk 2077 2.5D HUD Theme
+C_BG, C_PANEL, C_BORDER = "#0a0b10", "#11131c", "#00f0ff"
+C_TEXT, C_MUTED, C_ACCENT = "#f2f5fa", "#8899b0", "#fcee0a"
+C_OK, C_WARN, C_ERR = "#00f0ff", "#fcee0a", "#ff003c"
 
 STYLE = f"""
 QMainWindow, QDialog {{ background:{C_BG}; }}
@@ -100,7 +100,7 @@ LABELS = {
     "audio_channels": "Channels", "audio_gain_db": "Volume change (dB)", "audio_offset_ms": "Audio delay (ms)",
     "extra_audio_args": "Extra audio arguments", "container": "Clip format",
     "filename_template": "File name pattern", "buffer_seconds": "Buffer length (s)",
-    "save_seconds": "Seconds per clip (0 = all)", "filename_include_window": "Add window title to clip name",
+    "save_seconds": "Legacy save seconds (0 = all)", "clip_seconds": "Clip length (s, 0 = entire buffer)", "ring_format": "Ring buffer container", "clip_video_codec": "Clip video codec (copy or encoder)", "dashboard_accent_color": "Dashboard accent colour", "gui_accent_color": "GUI Cyberpunk accent colour", "tray_icon_color": "Tray recording colour", "gfx_aa_mode": "2.5D HUD Anti-Aliasing", "gfx_aniso_level": "Anisotropic filtering (thumbnails)", "gfx_hud_tilt": "2.5D HUD perspective tilt (°)", "gfx_chromatic_aberration": "Chromatic aberration (RGB split)", "gfx_scanlines": "Cyberpunk CRT scanlines", "filename_include_window": "Add window title to clip name",
     "buffer_mode": "Buffer type", "keyframe_seconds": "Keyframe every (s)", "ring_storage": "Ring location",
     "ring_size_mb": "Ring size (MB, 0 = auto)", "clip_faststart": "mp4 fast-start (slower save)",
     "clip_audio": "Audio in saved clips", "save_popup_start": "Pop-up when saving starts",
@@ -777,8 +777,9 @@ class SettingsForm(QObject):
 
 # --------------------------------------------------------------------------- command editor
 class CommandEditor(QFrame):
-    """Shows an FFmpeg command. 'Edit' turns it into an editable template with {placeholders}."""
+    """Shows an FFmpeg command. 'Edit' turns it into an editable template with {placeholders} and bidirectional GUI sync."""
     changed = Signal()
+    apply_to_gui = Signal(str)
 
     def __init__(self, title: str, subtitle: str, placeholders: str) -> None:
         super().__init__()
@@ -798,10 +799,14 @@ class CommandEditor(QFrame):
         self.btn_edit = QPushButton("Edit command")
         self.btn_edit.setCheckable(True)
         self.btn_edit.setToolTip("Switch between the read-only preview and an editable template")
+        self.btn_apply_gui = QPushButton("⇄ Apply Command to GUI")
+        self.btn_apply_gui.setObjectName("primary")
+        self.btn_apply_gui.setToolTip("Parse flags from this command line (-c:v, -b:v, -r, -c:a, -f, etc.) and sync them back into the GUI settings")
         self.btn_reset = QPushButton("Reset")
         self.btn_reset.setToolTip("Go back to the automatic command")
         self.btn_copy = QPushButton("Copy")
         self.btn_edit.toggled.connect(self._toggle_edit)
+        self.btn_apply_gui.clicked.connect(lambda: self.apply_to_gui.emit(self.text.toPlainText()))
         self.btn_reset.clicked.connect(self._reset)
         self.btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.text.toPlainText()))
         v.addWidget(t)
@@ -811,12 +816,13 @@ class CommandEditor(QFrame):
         self.text.setReadOnly(True)
         self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.text.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
-        self.text.setMinimumHeight(86)
-        self.text.setMaximumHeight(190)
+        self.text.setMinimumHeight(92)
         self.text.textChanged.connect(self._edited)
+        self.text.textChanged.connect(self._auto_fit_height)
         v.addWidget(self.text)
         btns = QHBoxLayout()
         btns.addWidget(self.btn_edit)
+        btns.addWidget(self.btn_apply_gui)
         btns.addWidget(self.btn_reset)
         btns.addWidget(self.btn_copy)
         btns.addStretch(1)
@@ -831,6 +837,14 @@ class CommandEditor(QFrame):
         self.notice.setVisible(False)
         v.addWidget(self.notice)
         self._refresh_state()
+
+    def _auto_fit_height(self) -> None:
+        """Dynamically adjust the QPlainTextEdit height so long FFmpeg commands never clip."""
+        lines = max(3, self.text.document().blockCount() + 2)
+        line_h = self.text.fontMetrics().lineSpacing()
+        target_h = min(320, max(92, lines * line_h + 28))
+        self.text.setMinimumHeight(target_h)
+        self.updateGeometry()
 
     @staticmethod
     def _norm(t: str) -> str:
@@ -1141,7 +1155,7 @@ class HelpPanel(QWidget):
         else:
             head = (f"<p><b>Encoder name:</b> <code>{html.escape(name)}</code> &nbsp; "
                     f"<b>Type:</b> {'hardware' if hw else 'software'} &nbsp; "
-                    f"<b>Rolling buffer:</b> {'works' if ts else '<span style=\"color:#ffb347\">probably not supported</span>'}</p>")
+                    f"<b>Rolling buffer:</b> {'works' if ts else '<span style=color:#ffb347>probably not supported</span>'}</p>")
         html_ = [f"<h2>{html.escape(n[0] if n else name)}</h2>", head]
         if desc:
             html_.append(f"<p><b>FFmpeg says:</b> {html.escape(desc)}</p>")
@@ -1332,3 +1346,288 @@ class FFmpegSetupDialog(QDialog):
 
     def action(self) -> str:
         return self.combo.currentData()
+
+
+# --------------------------------------------------------------------------- Process Profiling Manager (Req 2 & 3)
+class ProfileManagerWidget(QWidget):
+    """Per-process profiling manager replacing standalone Automatic Mode: configures auto-record, buffer/clip sizes, and per-app colors."""
+    changed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._profiles: list[dict[str, Any]] = []
+        self._cur_idx: int = -1
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        top = QHBoxLayout()
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(5)
+        self.tree.setHeaderLabels(["Process (.exe)", "Auto-Record", "Buffer (s)", "Clip (s)", "Palette (GUI / Dash / Pop / Tray)"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setMinimumHeight(140)
+        self.tree.currentItemChanged.connect(self._on_select)
+        top.addWidget(self.tree, 1)
+        lay.addLayout(top)
+
+        btn_row = QHBoxLayout()
+        self.entry_proc = QLineEdit()
+        self.entry_proc.setPlaceholderText("e.g. cs2.exe or cyberpunk2077.exe")
+        b_add = QPushButton("+ Add Profile")
+        b_add.setObjectName("primary")
+        b_pick = QPushButton("Running…")
+        b_rem = QPushButton("Remove")
+        b_add.clicked.connect(self._add_from_entry)
+        b_pick.clicked.connect(self._pick_running)
+        b_rem.clicked.connect(self._remove_current)
+        btn_row.addWidget(self.entry_proc, 1)
+        for b in (b_add, b_pick, b_rem):
+            btn_row.addWidget(b)
+        lay.addLayout(btn_row)
+
+        # Per-profile detail editor card
+        self.detail_box = QGroupBox("Selected Process Profile Settings & Colors")
+        df = QFormLayout(self.detail_box)
+        self.chk_auto = QCheckBox("Automatically start recording when this process runs")
+        self.sp_buf = QSpinBox()
+        self.sp_buf.setRange(10, 7200)
+        self.sp_clip = QSpinBox()
+        self.sp_clip.setRange(0, 7200)
+        self.col_gui = ColorEdit()
+        self.col_dash_bg = ColorEdit()
+        self.col_dash_acc = ColorEdit()
+        self.col_pop = ColorEdit()
+        self.col_tray = ColorEdit()
+        df.addRow(self.chk_auto)
+        df.addRow("Profile Buffer Size (s):", self.sp_buf)
+        df.addRow("Profile Clip Size (s, 0=full):", self.sp_clip)
+        df.addRow("GUI Accent Color:", self.col_gui)
+        df.addRow("Dashboard Background:", self.col_dash_bg)
+        df.addRow("Dashboard Accent Color:", self.col_dash_acc)
+        df.addRow("Pop-up Overlay Color:", self.col_pop)
+        df.addRow("Tray Icon Color:", self.col_tray)
+        lay.addWidget(self.detail_box)
+
+        for sig in (self.chk_auto.toggled, self.sp_buf.valueChanged, self.sp_clip.valueChanged,
+                    self.col_gui.changed, self.col_dash_bg.changed, self.col_dash_acc.changed,
+                    self.col_pop.changed, self.col_tray.changed):
+            sig.connect(self._save_current_detail)
+
+    def _refresh_tree(self) -> None:
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        for p in self._profiles:
+            pal_str = f"{p['gui_accent_color']} | {p['dashboard_accent_color']} | {p['notifier_accent']} | {p['tray_icon_color']}"
+            it = QTreeWidgetItem([
+                p["process"],
+                "ON" if p.get("auto_record", True) else "OFF",
+                str(p.get("buffer_seconds", 300)),
+                str(p.get("clip_seconds", 60)),
+                pal_str,
+            ])
+            self.tree.addTopLevelItem(it)
+        for c in range(5):
+            self.tree.resizeColumnToContents(c)
+        self.tree.blockSignals(False)
+        if self._profiles:
+            idx = max(0, min(self._cur_idx, len(self._profiles) - 1))
+            self.tree.setCurrentItem(self.tree.topLevelItem(idx))
+        else:
+            self.detail_box.setEnabled(False)
+
+    def _on_select(self, cur: QTreeWidgetItem | None, _prev) -> None:
+        if cur is None:
+            self._cur_idx = -1
+            self.detail_box.setEnabled(False)
+            return
+        idx = self.tree.indexOfTopLevelItem(cur)
+        if idx < 0 or idx >= len(self._profiles):
+            return
+        self._cur_idx = idx
+        self.detail_box.setEnabled(True)
+        p = self._profiles[idx]
+        for w in (self.chk_auto, self.sp_buf, self.sp_clip, self.col_gui, self.col_dash_bg, self.col_dash_acc, self.col_pop, self.col_tray):
+            w.blockSignals(True)
+        self.chk_auto.setChecked(bool(p.get("auto_record", True)))
+        self.sp_buf.setValue(int(p.get("buffer_seconds", 300)))
+        self.sp_clip.setValue(int(p.get("clip_seconds", 60)))
+        self.col_gui.set_value(p.get("gui_accent_color", "#fcee0a"))
+        self.col_dash_bg.set_value(p.get("dashboard_bg_color", "#0a0b10"))
+        self.col_dash_acc.set_value(p.get("dashboard_accent_color", "#00f0ff"))
+        self.col_pop.set_value(p.get("notifier_accent", "#fcee0a"))
+        self.col_tray.set_value(p.get("tray_icon_color", "#ff003c"))
+        for w in (self.chk_auto, self.sp_buf, self.sp_clip, self.col_gui, self.col_dash_bg, self.col_dash_acc, self.col_pop, self.col_tray):
+            w.blockSignals(False)
+
+    def _save_current_detail(self) -> None:
+        if self._cur_idx < 0 or self._cur_idx >= len(self._profiles):
+            return
+        p = self._profiles[self._cur_idx]
+        p["auto_record"] = self.chk_auto.isChecked()
+        p["buffer_seconds"] = self.sp_buf.value()
+        p["clip_seconds"] = self.sp_clip.value()
+        if self.col_gui.value():
+            p["gui_accent_color"] = self.col_gui.value()
+        if self.col_dash_bg.value():
+            p["dashboard_bg_color"] = self.col_dash_bg.value()
+        if self.col_dash_acc.value():
+            p["dashboard_accent_color"] = self.col_dash_acc.value()
+        if self.col_pop.value():
+            p["notifier_accent"] = self.col_pop.value()
+        if self.col_tray.value():
+            p["tray_icon_color"] = self.col_tray.value()
+        it = self.tree.topLevelItem(self._cur_idx)
+        if it:
+            it.setText(1, "ON" if p["auto_record"] else "OFF")
+            it.setText(2, str(p["buffer_seconds"]))
+            it.setText(3, str(p["clip_seconds"]))
+            it.setText(4, f"{p['gui_accent_color']} | {p['dashboard_accent_color']} | {p['notifier_accent']} | {p['tray_icon_color']}")
+        self.changed.emit()
+
+    def _add_names(self, names: list[str]) -> None:
+        existing = {p["process"].lower() for p in self._profiles}
+        added = False
+        for n in names:
+            n = n.strip().lower()
+            if not n:
+                continue
+            if "." not in n:
+                n += ".exe"
+            if n not in existing:
+                self._profiles.append({
+                    "process": n,
+                    "auto_record": True,
+                    "buffer_seconds": 300,
+                    "clip_seconds": 60,
+                    "gui_accent_color": "#fcee0a",
+                    "dashboard_bg_color": "#0a0b10",
+                    "dashboard_accent_color": "#00f0ff",
+                    "notifier_accent": "#fcee0a",
+                    "tray_icon_color": "#ff003c",
+                })
+                existing.add(n)
+                added = True
+        if added:
+            self._cur_idx = len(self._profiles) - 1
+            self._refresh_tree()
+            self.changed.emit()
+
+    def _add_from_entry(self) -> None:
+        from pyir_settings import parse_process_list
+        self._add_names(parse_process_list(self.entry_proc.text()))
+        self.entry_proc.clear()
+
+    def _pick_running(self) -> None:
+        dlg = ProcessPicker(self, core.running_process_names())
+        if dlg.exec():
+            self._add_names(dlg.chosen())
+
+    def _remove_current(self) -> None:
+        if 0 <= self._cur_idx < len(self._profiles):
+            self._profiles.pop(self._cur_idx)
+            self._cur_idx = min(self._cur_idx, len(self._profiles) - 1)
+            self._refresh_tree()
+            self.changed.emit()
+
+    def value(self) -> str:
+        import json as _json
+        return _json.dumps(self._profiles, ensure_ascii=False)
+
+    def set_value(self, text: str) -> None:
+        import json as _json
+        try:
+            self._profiles = _json.loads(text) if isinstance(text, str) else list(text)
+        except Exception:
+            self._profiles = []
+        self._cur_idx = 0 if self._profiles else -1
+        self._refresh_tree()
+
+
+# --------------------------------------------------------------------------- Multi-Level Checkbox Log Exporter (Req 5b)
+class LogLevelExportPopup(QFrame):
+    """Dropdown popup with 4 checkable log levels, bottom-left Individual/Accumulated toggle, bottom-right Export button, and left-adjacent glowing [A] Archive button."""
+    export_triggered = Signal(list, str, bool)  # (levels, mode, do_archive)
+    filter_changed = Signal(list)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setObjectName("helpcard")
+        self.setStyleSheet(
+            "QFrame#helpcard{background:#0d0f17;border:2px solid #00f0ff;border-radius:8px;padding:8px;}"
+            "QCheckBox{color:#f2f5fa;font-weight:700;padding:4px;}"
+        )
+        self._mode = "Individual"
+        self._archive_glow = False
+        v = QVBoxLayout(self)
+        v.setContentsMargins(10, 10, 10, 10)
+        v.setSpacing(6)
+        hdr = QLabel("<b style='color:#fcee0a'>Select Log Levels (View & Export)</b>")
+        v.addWidget(hdr)
+
+        self.checks: dict[str, QCheckBox] = {}
+        for lv, desc in (
+            ("ERROR", "ERROR — Critical failures & crashes"),
+            ("WARNING", "WARNING — Dropped frames & alerts"),
+            ("INFO", "INFO — State changes & clip saves"),
+            ("TRACE", "TRACE — Full diagnostic stream"),
+        ):
+            cb = QCheckBox(desc)
+            cb.setChecked(True)
+            cb.toggled.connect(lambda _c: self.filter_changed.emit(self.selected_levels()))
+            self.checks[lv] = cb
+            v.addWidget(cb)
+
+        v.addSpacing(6)
+        bot = QHBoxLayout()
+        bot.setSpacing(6)
+        self.btn_mode = QPushButton("Individual")
+        self.btn_mode.setToolTip("Click to toggle between Individual (separate file per level) and Accumulated (single combined file)")
+        self.btn_mode.clicked.connect(self._toggle_mode)
+
+        self.btn_archive = QPushButton("A")
+        self.btn_archive.setFixedSize(30, 28)
+        self.btn_archive.setCheckable(True)
+        self.btn_archive.setToolTip(
+            "Do Archive [A]:\n"
+            "• Glowing (Active): Exports logs into a compressed .zip archive named 'Logs for %Day%-%Date%-%Time%.zip' (Scenario 2 & 3).\n"
+            "• Unlit (Inactive): Exports logs into a standard folder named 'Logs for %Day%-%Date%-%Time%' (Scenario 1 & 3)."
+        )
+        self.btn_archive.toggled.connect(self._toggle_archive_glow)
+        self._update_archive_style()
+
+        self.btn_export = QPushButton("Export")
+        self.btn_export.setObjectName("primary")
+        self.btn_export.clicked.connect(self._do_export)
+
+        bot.addWidget(self.btn_mode)
+        bot.addStretch(1)
+        bot.addWidget(self.btn_archive)
+        bot.addWidget(self.btn_export)
+        v.addLayout(bot)
+
+    def selected_levels(self) -> list[str]:
+        out = [lv for lv, cb in self.checks.items() if cb.isChecked()]
+        return out or ["ERROR", "WARNING", "INFO", "TRACE"]
+
+    def _toggle_mode(self) -> None:
+        self._mode = "Accumulated" if self._mode == "Individual" else "Individual"
+        self.btn_mode.setText(self._mode)
+
+    def _toggle_archive_glow(self, on: bool) -> None:
+        self._archive_glow = bool(on)
+        self._update_archive_style()
+
+    def _update_archive_style(self) -> None:
+        if self._archive_glow:
+            self.btn_archive.setStyleSheet(
+                "QPushButton{background:#fcee0a;color:#0a0b10;font-weight:900;border:2px solid #00f0ff;border-radius:6px;}"
+            )
+        else:
+            self.btn_archive.setStyleSheet(
+                "QPushButton{background:#1b1f2c;color:#8899b0;font-weight:700;border:1px solid #363c4e;border-radius:6px;}"
+            )
+
+    def _do_export(self) -> None:
+        self.hide()
+        self.export_triggered.emit(self.selected_levels(), self._mode, self._archive_glow)
