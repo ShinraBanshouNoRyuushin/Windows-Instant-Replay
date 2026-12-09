@@ -459,13 +459,8 @@ def validate_all(cfg: dict[str, Any]) -> list[str]:
 
 
 def soft_warnings(cfg: dict[str, Any]) -> list[str]:
-    """Things worth a heads-up that do not block saving."""
-    w: list[str] = []
-    ab = parse_bitrate(cfg["audio_bitrate"])
-    if cfg["audio_source"] != "none" and cfg["audio_codec"] in ("aac", "libfdk_aac") and ab and ab > 400e3:
-        w.append(f"audio bitrate {cfg['audio_bitrate']} is far above what AAC stereo uses "
-                 "(FFmpeg clamps it); 128k-320k is the useful range")
-    return w
+    """Compatibility notes are shown inside the ? Help window; GUI enforces valid options directly."""
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -520,6 +515,18 @@ def load_config(path: Path) -> tuple[dict[str, Any], list[str], bool]:
         # old configs stored one of the 3 codecs as a short name
         if cfg["audio_codec"] == "mp3":
             cfg["audio_codec"] = "libmp3lame"
+        # Enforce strict container / codec / sample-rate / channel compatibility on loaded config
+        active_fmt = cfg["ring_format"] if cfg.get("buffer_mode", "ring") == "ring" else cfg["segment_format"]
+        if not pyir_ffmpeg.container_supports_video(active_fmt, cfg["video_encoder"]):
+            cfg["video_encoder"] = pyir_ffmpeg.fallback_video_codec_for_container(active_fmt, cfg["video_encoder"])
+        if not pyir_ffmpeg.container_supports_audio(active_fmt, cfg["audio_codec"]):
+            cfg["audio_codec"] = pyir_ffmpeg.fallback_audio_codec_for_container(active_fmt, cfg["audio_codec"])
+        allowed_sr = pyir_ffmpeg.allowed_audio_sample_rates(cfg["audio_codec"], active_fmt)
+        if cfg["audio_sample_rate"] not in allowed_sr:
+            cfg["audio_sample_rate"] = 48000 if 48000 in allowed_sr else allowed_sr[-1]
+        allowed_ch = pyir_ffmpeg.allowed_audio_channels(cfg["audio_codec"], active_fmt)
+        if cfg["audio_channels"] not in allowed_ch:
+            cfg["audio_channels"] = 2 if 2 in allowed_ch else allowed_ch[0]
     apply_tools(cfg)
     return cfg, notes, existed
 

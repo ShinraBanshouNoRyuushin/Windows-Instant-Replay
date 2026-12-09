@@ -292,15 +292,173 @@ def encoder_help(ffmpeg: str, name: str) -> str:
 
 
 # Which encoders produce streams that the rolling MPEG-TS buffer can carry.
+# Note: MPEG-TS cannot carry raw PCM (pcm_s16le/s24le) or AV1/VP9/FLAC/Vorbis; s302m is the MPEG-TS PCM carrier.
 _TS_VIDEO = ("h264", "libx264", "libopenh264", "hevc", "libx265", "mpeg2", "mpeg1", "mpeg4",
-             "libxvid", "vc1", "h263", "dirac", "libschroedinger", "libaom", "libsvtav1", "av1_")
-_TS_AUDIO = ("aac", "libfdk_aac", "mp2", "mp3", "libmp3lame", "libtwolame", "ac3", "eac3", "opus",
-             "libopus", "dts", "s302m", "pcm_s16le", "pcm_s24le", "pcm_bluray", "libshine", "mp3_mf", "aac_mf")
+             "libxvid", "vc1", "h263", "dirac", "vc2", "libschroedinger")
+_TS_AUDIO = ("aac", "libfdk_aac", "mp2", "mp3", "libmp3lame", "libtwolame", "ac3", "ac3_fixed", "eac3", "opus",
+             "libopus", "dts", "dca", "s302m", "pcm_bluray", "libshine", "mp3_mf", "aac_mf")
 
 
 def ts_compatible(name: str, kind: str) -> bool:
-    n = name.lower()
+    n = name.lower().strip()
     return any(n == p or n.startswith(p) for p in (_TS_VIDEO if kind == "video" else _TS_AUDIO))
+
+
+def _norm_container(container: str) -> str:
+    c = (container or "mpegts").strip().lower()
+    if c in ("ts", "mpegtsraw"):
+        return "mpegts"
+    if c in ("mkv", "matroska,webm"):
+        return "matroska"
+    return c
+
+
+def container_supports_video(container: str, encoder: str) -> bool:
+    """Return True if `encoder` can be muxed into `container`."""
+    c = _norm_container(container)
+    n = (encoder or "").strip().lower()
+    if not n or n == "copy":
+        return True
+    if c in ("matroska", "nut"):
+        return True
+    if c == "mpegts":
+        return ts_compatible(n, "video")
+    if c == "mp4":
+        prefixes = ("h264", "libx264", "libopenh264", "hevc", "libx265", "av1", "libsvtav1",
+                    "libaom", "librav1e", "mpeg4", "libxvid", "mpeg2", "vp9", "libvpx-vp9")
+        return any(n == p or n.startswith(p) for p in prefixes)
+    if c == "mov":
+        prefixes = ("h264", "libx264", "libopenh264", "hevc", "libx265", "prores", "mpeg4",
+                    "libxvid", "mjpeg", "dnxhd")
+        return any(n == p or n.startswith(p) for p in prefixes)
+    if c == "webm":
+        prefixes = ("vp8", "vp9", "libvpx", "av1", "libsvtav1", "libaom", "librav1e")
+        return any(n == p or n.startswith(p) for p in prefixes)
+    if c == "flv":
+        prefixes = ("h264", "libx264", "libopenh264", "flv")
+        return any(n == p or n.startswith(p) for p in prefixes)
+    if c == "mpeg":
+        prefixes = ("mpeg1", "mpeg2", "h264", "libx264")
+        return any(n == p or n.startswith(p) for p in prefixes)
+    if c == "ogg":
+        prefixes = ("theora", "libtheora", "vp8", "vp9", "libvpx")
+        return any(n == p or n.startswith(p) for p in prefixes)
+    if c == "avi":
+        prefixes = ("h264", "libx264", "mpeg4", "libxvid", "mjpeg", "ffv1", "huffyuv",
+                    "utvideo", "wmv1", "wmv2", "msmpeg4")
+        return any(n == p or n.startswith(p) for p in prefixes)
+    if c == "asf":
+        prefixes = ("wmv1", "wmv2", "msmpeg4", "h264", "libx264", "mpeg4")
+        return any(n == p or n.startswith(p) for p in prefixes)
+    return True
+
+
+def container_supports_audio(container: str, encoder: str) -> bool:
+    """Return True if audio `encoder` can be muxed directly into `container`."""
+    c = _norm_container(container)
+    n = (encoder or "").strip().lower()
+    if not n or n == "copy":
+        return True
+    alias_map = {"mp3": "libmp3lame", "opus": "libopus", "vorbis": "libvorbis"}
+    n_canon = alias_map.get(n, n)
+    if c == "mpegts":
+        # Raw PCM (pcm_s16le, etc.) is NOT allowed in MPEG-TS; s302m must be used instead.
+        if n.startswith("pcm_") and n != "pcm_bluray":
+            return False
+        return ts_compatible(n_canon, "audio")
+    if c in ("matroska", "nut"):
+        # s302m is an MPEG-TS private stream; standard containers use pcm_s16le/flac/aac/etc.
+        return n_canon != "s302m"
+    if c == "mp4":
+        allowed = ("aac", "libfdk_aac", "aac_mf", "mp3", "libmp3lame", "mp3_mf", "libshine",
+                   "mp2", "libtwolame", "ac3", "ac3_fixed", "eac3", "opus", "libopus", "flac", "alac")
+        return n in allowed or n_canon in allowed
+    if c == "mov":
+        allowed = ("aac", "libfdk_aac", "aac_mf", "alac", "ac3", "ac3_fixed", "eac3",
+                   "mp3", "libmp3lame", "mp3_mf", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le")
+        return n in allowed or n_canon in allowed
+    if c == "webm":
+        return n_canon in ("libopus", "opus", "libvorbis", "vorbis")
+    if c == "ogg":
+        return n_canon in ("libopus", "opus", "libvorbis", "vorbis", "flac", "speex")
+    if c == "flv":
+        return n_canon in ("aac", "libfdk_aac", "libmp3lame", "mp3", "pcm_s16le")
+    if c == "mpeg":
+        return n_canon in ("mp2", "libtwolame", "libmp3lame", "mp3", "ac3", "ac3_fixed", "pcm_s16le")
+    if c == "avi":
+        return n_canon in ("libmp3lame", "mp3", "ac3", "ac3_fixed", "pcm_s16le", "pcm_u8", "aac", "mp2", "libtwolame")
+    if c == "asf":
+        return n_canon in ("wmav1", "wmav2", "libmp3lame", "mp3", "ac3", "pcm_s16le", "aac")
+    return True
+
+
+def fallback_video_codec_for_container(container: str, current_codec: str) -> str:
+    if container_supports_video(container, current_codec):
+        return current_codec
+    c = _norm_container(container)
+    if c == "webm":
+        return "libvpx-vp9"
+    if c == "ogg":
+        return "libtheora"
+    if c == "mpeg":
+        return "mpeg2video"
+    return "h264_nvenc"
+
+
+def fallback_audio_codec_for_container(container: str, current_codec: str) -> str:
+    if container_supports_audio(container, current_codec):
+        return current_codec
+    c = _norm_container(container)
+    cur = (current_codec or "").strip().lower()
+    if c == "mpegts" and cur.startswith("pcm_"):
+        return "s302m"
+    if c != "mpegts" and cur == "s302m":
+        return "pcm_s16le" if container_supports_audio(c, "pcm_s16le") else "aac"
+    if c in ("webm", "ogg"):
+        return "libopus"
+    if c == "mpeg":
+        return "mp2"
+    return "aac"
+
+
+ALL_SAMPLE_RATES = (22050, 32000, 44100, 48000, 96000)
+ALL_CHANNELS = (1, 2, 6)
+
+
+def allowed_audio_sample_rates(codec: str, container: str = "") -> tuple[int, ...]:
+    """Return tuple of valid sample rates (Hz) for the given audio codec."""
+    n = (codec or "aac").strip().lower()
+    if container and _norm_container(container) == "mpegts" and n.startswith("pcm_"):
+        n = "s302m"
+    if n == "s302m":
+        return (48000,)
+    if n in ("libopus", "opus"):
+        return (48000,)
+    if n in ("ac3", "ac3_fixed", "eac3"):
+        return (32000, 44100, 48000)
+    if n in ("mp2", "libtwolame", "libmp3lame", "mp3", "mp3_mf", "libshine"):
+        return (22050, 32000, 44100, 48000)
+    return ALL_SAMPLE_RATES
+
+
+def allowed_audio_channels(codec: str, container: str = "") -> tuple[int, ...]:
+    """Return tuple of valid channel counts for the given audio codec."""
+    n = (codec or "aac").strip().lower()
+    if container and _norm_container(container) == "mpegts" and n.startswith("pcm_"):
+        n = "s302m"
+    if n == "s302m":
+        return (2, 6)
+    if n in ("mp2", "libtwolame", "libmp3lame", "mp3", "mp3_mf", "libshine"):
+        return (1, 2)
+    return ALL_CHANNELS
+
+
+def audio_supports_bitrate(codec: str, container: str = "") -> bool:
+    """Return False for lossless / uncompressed audio codecs where -b:a is unused."""
+    n = (codec or "aac").strip().lower()
+    if container and _norm_container(container) == "mpegts" and n.startswith("pcm_"):
+        n = "s302m"
+    return not n.startswith(("pcm_", "s302m", "flac", "alac", "wavpack", "tta"))
 
 
 # ---------------------------------------------------------------------------
@@ -1046,12 +1204,18 @@ def capture_help(ffmpeg: str, name: str) -> str:
 def parse_cmdline_to_cfg(cmdline: str, kind: str = "record") -> dict[str, Any]:
     """
     Reverse-parse a hand-edited FFmpeg recording or save command line back into GUI settings keys.
-    Ensures 100% bidirectional synchronization between manual command-line edits and GUI controls.
+    Distinguishes input options (before the last -i) from output encoder options while detecting any user edits.
     """
     tokens = split_cmdline(cmdline)
     updates: dict[str, Any] = {}
+    last_input_idx = -1
+    for idx, t in enumerate(tokens):
+        if t == "-i":
+            last_input_idx = idx
     i = 0
     n = len(tokens)
+    ar_candidates: list[tuple[int, int]] = []
+    ac_candidates: list[tuple[int, int]] = []
     while i < n:
         tok = tokens[i]
         nxt = tokens[i + 1] if i + 1 < n else ""
@@ -1099,7 +1263,7 @@ def parse_cmdline_to_cfg(cmdline: str, kind: str = "record") -> dict[str, Any]:
                 updates["profile"] = nxt
                 i += 2
                 continue
-            if tok in ("-r", "-framerate") and nxt:
+            if tok in ("-r", "-framerate") and nxt and i > last_input_idx:
                 try:
                     updates["fps"] = int(float(nxt))
                 except ValueError:
@@ -1107,7 +1271,7 @@ def parse_cmdline_to_cfg(cmdline: str, kind: str = "record") -> dict[str, Any]:
                 i += 2
                 continue
             if tok in ("-c:a", "-acodec") and nxt:
-                updates["audio_codec"] = "pcm_s16le" if nxt == "s302m" else nxt
+                updates["audio_codec"] = nxt
                 i += 2
                 continue
             if tok in ("-b:a", "-ab") and nxt:
@@ -1116,14 +1280,14 @@ def parse_cmdline_to_cfg(cmdline: str, kind: str = "record") -> dict[str, Any]:
                 continue
             if tok == "-ar" and nxt and not nxt.startswith("{"):
                 try:
-                    updates["audio_sample_rate"] = int(nxt)
+                    ar_candidates.append((i, int(nxt)))
                 except ValueError:
                     pass
                 i += 2
                 continue
             if tok == "-ac" and nxt and not nxt.startswith("{"):
                 try:
-                    updates["audio_channels"] = int(nxt)
+                    ac_candidates.append((i, int(nxt)))
                 except ValueError:
                     pass
                 i += 2
@@ -1136,7 +1300,7 @@ def parse_cmdline_to_cfg(cmdline: str, kind: str = "record") -> dict[str, Any]:
             if tok == "-f" and nxt:
                 if nxt == "segment":
                     updates["buffer_mode"] = "segments"
-                elif nxt in ("mpegts", "matroska", "nut", "mp4") and ("pipe:1" in tokens[i:]):
+                elif nxt in ("mpegts", "matroska", "nut", "mp4", "mov", "webm", "flv", "avi", "ogg", "mpeg", "asf") and ("pipe:1" in tokens[i:]):
                     updates["buffer_mode"] = "ring"
                     updates["ring_format"] = nxt
                 elif nxt == "gdigrab":
@@ -1177,9 +1341,125 @@ def parse_cmdline_to_cfg(cmdline: str, kind: str = "record") -> dict[str, Any]:
                 i += 2
                 continue
         i += 1
+
+    if kind == "record":
+        # Prefer output -ar/-ac (after last -i), or if user edited the input -ar/-ac to a non-48000/2 value, capture that too
+        if ar_candidates:
+            out_ars = [val for idx, val in ar_candidates if idx > last_input_idx]
+            non_def = [val for _idx, val in ar_candidates if val != 48000]
+            updates["audio_sample_rate"] = non_def[-1] if non_def else (out_ars[-1] if out_ars else ar_candidates[-1][1])
+        if ac_candidates:
+            out_acs = [val for idx, val in ac_candidates if idx > last_input_idx]
+            non_def = [val for _idx, val in ac_candidates if val != 2]
+            updates["audio_channels"] = non_def[-1] if non_def else (out_acs[-1] if out_acs else ac_candidates[-1][1])
+
     if kind == "save" and tokens:
         last_tok = tokens[-1]
         m_ext = re.search(r"\.(mp4|mkv|mov|webm|avi|ts|nut)$", last_tok, re.I)
         if m_ext:
             updates["container"] = m_ext.group(1).lower()
     return updates
+
+
+def enforce_and_parse_cmdline(cmdline: str, current_cfg: dict[str, Any], kind: str = "record") -> tuple[str, dict[str, Any], list[str]]:
+    """
+    Parse manual CLI edits, validate every parameter against the active container and codec compatibility rules,
+    reject impossible parameters, and revert those specific parameters in both the command-line string and the
+    returned GUI updates dict.
+    Returns (sanitized_cmdline, valid_updates_dict, list_of_reversion_notices).
+    """
+    updates = parse_cmdline_to_cfg(cmdline, kind)
+    tokens = split_cmdline(cmdline)
+    reversions: list[str] = []
+    if kind != "record" or not tokens:
+        return cmdline, updates, reversions
+
+    last_input_idx = -1
+    for idx, t in enumerate(tokens):
+        if t == "-i":
+            last_input_idx = idx
+
+    mode = updates.get("buffer_mode", current_cfg.get("buffer_mode", "ring"))
+    container = (updates.get("ring_format", current_cfg.get("ring_format", "mpegts"))
+                 if mode == "ring"
+                 else updates.get("segment_format", current_cfg.get("segment_format", "mpegts")))
+
+    # 1. Validate video encoder against container
+    v_enc = updates.get("video_encoder", current_cfg.get("video_encoder", "h264_nvenc"))
+    if not container_supports_video(container, v_enc):
+        valid_v = fallback_video_codec_for_container(container, current_cfg.get("video_encoder", "h264_nvenc"))
+        reversions.append(f"-c:v {v_enc} -> -c:v {valid_v} (not supported in {container})")
+        updates["video_encoder"] = valid_v
+        v_enc = valid_v
+        for idx in range(len(tokens) - 1):
+            if tokens[idx] in ("-c:v", "-vcodec"):
+                tokens[idx + 1] = valid_v
+
+    # 2. Validate audio codec against container
+    a_enc = updates.get("audio_codec", current_cfg.get("audio_codec", "aac"))
+    if not container_supports_audio(container, a_enc):
+        valid_a = fallback_audio_codec_for_container(container, a_enc)
+        reversions.append(f"-c:a {a_enc} -> -c:a {valid_a} ({container} cannot carry {a_enc})")
+        updates["audio_codec"] = valid_a
+        a_enc = valid_a
+        for idx in range(len(tokens) - 1):
+            if tokens[idx] in ("-c:a", "-acodec"):
+                tokens[idx + 1] = valid_a
+
+    # 3. Validate sample rate (-ar) against audio codec & container
+    allowed_rates = allowed_audio_sample_rates(a_enc, container)
+    req_rate = updates.get("audio_sample_rate", current_cfg.get("audio_sample_rate", 48000))
+    if req_rate not in allowed_rates:
+        prev_rate = current_cfg.get("audio_sample_rate", 48000)
+        valid_rate = prev_rate if prev_rate in allowed_rates else (48000 if 48000 in allowed_rates else allowed_rates[-1])
+        reversions.append(f"-ar {req_rate} -> -ar {valid_rate} ({a_enc} requires { '/'.join(map(str, allowed_rates)) } Hz)")
+        updates["audio_sample_rate"] = valid_rate
+        for idx in range(len(tokens) - 1):
+            if tokens[idx] == "-ar" and not tokens[idx + 1].startswith("{"):
+                # Revert any invalid -ar token (and ensure WASAPI s16le input -ar stays 48000)
+                if idx < last_input_idx:
+                    tokens[idx + 1] = "48000"
+                else:
+                    tokens[idx + 1] = str(valid_rate)
+    else:
+        # Even if output -ar is valid, ensure raw WASAPI pipe input -ar before -i pipe:0 was not accidentally corrupted
+        for idx in range(len(tokens) - 1):
+            if tokens[idx] == "-ar" and idx < last_input_idx and not tokens[idx + 1].startswith("{"):
+                if tokens[idx + 1] != "48000" and updates.get("audio_sample_rate") == int(tokens[idx + 1]):
+                    tokens[idx + 1] = "48000"
+            elif tokens[idx] == "-ar" and idx > last_input_idx and not tokens[idx + 1].startswith("{"):
+                tokens[idx + 1] = str(req_rate)
+
+    # 4. Validate channel count (-ac) against audio codec & container
+    allowed_chs = allowed_audio_channels(a_enc, container)
+    req_ch = updates.get("audio_channels", current_cfg.get("audio_channels", 2))
+    if req_ch not in allowed_chs:
+        prev_ch = current_cfg.get("audio_channels", 2)
+        valid_ch = prev_ch if prev_ch in allowed_chs else (2 if 2 in allowed_chs else allowed_chs[0])
+        reversions.append(f"-ac {req_ch} -> -ac {valid_ch} ({a_enc} requires { '/'.join(map(str, allowed_chs)) } ch)")
+        updates["audio_channels"] = valid_ch
+        for idx in range(len(tokens) - 1):
+            if tokens[idx] == "-ac" and not tokens[idx + 1].startswith("{"):
+                if idx < last_input_idx:
+                    tokens[idx + 1] = "2"
+                else:
+                    tokens[idx + 1] = str(valid_ch)
+
+    # 5. Strip -b:a if the audio codec is lossless/uncompressed (s302m, pcm_*, flac, alac)
+    if not audio_supports_bitrate(a_enc, container):
+        cleaned: list[str] = []
+        skip_next = False
+        for idx, t in enumerate(tokens):
+            if skip_next:
+                skip_next = False
+                continue
+            if t in ("-b:a", "-ab") and idx + 1 < len(tokens):
+                reversions.append(f"removed {t} {tokens[idx + 1]} (not used by lossless codec {a_enc})")
+                skip_next = True
+                continue
+            cleaned.append(t)
+        tokens = cleaned
+        updates.pop("audio_bitrate", None)
+
+    sanitized_cmd = join_cmdline(tokens)
+    return sanitized_cmd, updates, reversions

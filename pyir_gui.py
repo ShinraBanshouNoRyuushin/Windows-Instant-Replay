@@ -45,9 +45,11 @@ import pyir_win as win
 from pyir_hotkeys import HotkeyManager
 from pyir_overlays import ClipToast, Dashboard
 from pyir_widgets import (C_ACCENT, C_BG, C_ERR, C_MUTED, C_OK, C_TEXT, C_WARN, STYLE, CodecCombo, CommandEditor,
-                          DownloadDialog, FFmpegSetupDialog, HelpPanel, HotkeyEdit, LogLevelExportPopup, PathEdit, ProcessListEditor,
-                          ProfileManagerWidget, ResponsiveScroll, SettingsForm, group, guard_wheel, kb_to_qt, label_for, make_icon, make_tray_icon, app_icon,
-                          note_label, open_path, shrinkable)
+                          DownloadDialog, EditableParamCombo, FFmpegSetupDialog, HelpPanel, HotkeyEdit,
+                          LogLevelExportPopup, LogViewFilterPopup, PathEdit, ProcessListEditor,
+                          ProfileManagerWidget, ReflowWidget, ResponsiveScroll, SettingsForm, _ParamPopupList,
+                          group, guard_wheel, hbox_row, kb_to_qt, label_for, make_icon, make_tray_icon,
+                          app_icon, note_label, open_path, shrinkable)
 
 L = hub.logger("gui")
 
@@ -62,21 +64,19 @@ class MediaTab(QWidget):
         super().__init__()
         self.form, self.get_all = form, get_all
         self._last_cfg: dict | None = None
+        self._in_refresh = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
 
         g_cap, f_cap = group("Screen capture")
         cw = form.make("capture")
-        row_c = QHBoxLayout()
-        row_c.addWidget(cw, 1)
         self.btn_cap_help = QToolButton()
         self.btn_cap_help.setObjectName("help")
         self.btn_cap_help.setText("?")
         self.btn_cap_help.setToolTip("Show the capture engine reference: ddagrab, gfxcapture, gdigrab and the test "
                                      "pattern with explanations, parameters and examples")
         self.btn_cap_help.clicked.connect(lambda: self.help_requested.emit("capture"))
-        row_c.addWidget(self.btn_cap_help)
-        f_cap.addRow(label_for("capture") + ":", row_c)
+        f_cap.addRow(label_for("capture") + ":", hbox_row(cw, self.btn_cap_help, stretch_first=True))
         for k in ("capture_window", "monitor", "region", "draw_mouse", "fps", "resolution"):
             form.row(f_cap, k)
         self.cap_note = note_label("", "infobox")
@@ -133,7 +133,21 @@ class MediaTab(QWidget):
         f_aud.addRow(self.audio_warn)
 
         g_out, f_out = group("Buffer and clip output")
-        for k in ("buffer_seconds", "clip_seconds", "buffer_mode", "ring_format", "keyframe_seconds", "ring_storage", "ring_size_mb"):
+        for k in ("buffer_seconds", "clip_seconds", "buffer_mode"):
+            form.row(f_out, k)
+        # Ring buffer container with Test and '?' Help buttons matching Video / Audio / Segment
+        self.cc_ring = CodecCombo("ring")
+        self.cc_ring.set_catalog([
+            ("mpegts", "MPEG Transport Stream — recommended zero-header circular ring stream", False),
+            ("matroska", "Matroska (.mkv) — universal container supporting AV1, VP9, FLAC, raw PCM", False),
+            ("nut", "FFmpeg NUT — low-overhead universal stream container", False),
+            ("mp4", "Fragmented MP4 — ISO Base Media stream with empty_moov+frag_keyframe", False),
+        ])
+        form.register("ring_format", self.cc_ring, self.cc_ring.value, self.cc_ring.set_value, self.cc_ring.changed)
+        self.cc_ring.help_requested.connect(lambda: self.help_requested.emit("ring"))
+        self.cc_ring.test_requested.connect(lambda: self.test_requested.emit("ring"))
+        f_out.addRow(label_for("ring_format") + ":", self.cc_ring)
+        for k in ("keyframe_seconds", "ring_storage", "ring_size_mb"):
             form.row(f_out, k)
         self.ring_note = note_label("", "infobox")
         f_out.addRow(self.ring_note)
@@ -145,16 +159,17 @@ class MediaTab(QWidget):
                                 "{window} (its window title) and any strftime code such as %Y-%m-%d_%H-%M-%S."))
 
         g_cmd = QFrame()
+        self.g_cmd = g_cmd
         v = QVBoxLayout(g_cmd)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(8)
+        v.setSpacing(10)
         title = QLabel("<b>FFmpeg commands</b>")
         v.addWidget(title)
         v.addWidget(note_label("These are the exact commands the tool runs. Use <i>Edit command</i> to change "
                                "them. Values that change from run to run are written as {placeholders}."))
         self.ed_rec = CommandEditor(
             "1) Recording command (segment muxer, runs continuously)",
-            "Captures the screen and audio and cuts the stream into 5-second MPEG-TS segments that wrap around.",
+            "Captures the screen and audio and writes the continuous ring stream or 5-second segments.",
             "{ffmpeg} {segment_dir} {segment_wrap} {segment_start} {ts_offset} {pcm_rate} {pcm_channels}")
         self.ed_save = CommandEditor(
             "2) Save command (concatenation, runs when you press the save hotkey)",
@@ -169,20 +184,75 @@ class MediaTab(QWidget):
         self.ed_save.apply_to_gui.connect(lambda txt: self._apply_cmd_to_gui(txt, "save"))
         v.addWidget(self.ed_rec)
         v.addWidget(self.ed_save)
+        v.addStretch(0)
+
+        # Pre-populate default encoder catalogues so dropdowns work immediately even before background probe completes
+        self.cc_video.set_catalog([
+            ("h264_nvenc", "NVIDIA NVENC H.264 encoder", True),
+            ("hevc_nvenc", "NVIDIA NVENC HEVC encoder", True),
+            ("av1_nvenc", "NVIDIA NVENC AV1 encoder", True),
+            ("h264_amf", "AMD AMF H.264 encoder", True),
+            ("hevc_amf", "AMD AMF HEVC encoder", True),
+            ("av1_amf", "AMD AMF AV1 encoder", True),
+            ("h264_qsv", "Intel QuickSync H.264 encoder", True),
+            ("hevc_qsv", "Intel QuickSync HEVC encoder", True),
+            ("av1_qsv", "Intel QuickSync AV1 encoder", True),
+            ("libx264", "x264 H.264 software encoder", False),
+            ("libx265", "x265 HEVC software encoder", False),
+            ("libsvtav1", "SVT-AV1 software encoder", False),
+            ("libvpx-vp9", "VP9 software encoder", False),
+            ("mpeg4", "MPEG-4 Part 2 encoder", False),
+            ("mpeg2video", "MPEG-2 video encoder", False),
+            ("prores_ks", "Apple ProRes encoder", False),
+            ("ffv1", "FFV1 lossless encoder", False),
+        ])
+        self.cc_audio.set_catalog([
+            ("aac", "AAC (Advanced Audio Coding)", False),
+            ("s302m", "SMPTE 302M uncompressed PCM carrier for MPEG-TS (48 kHz)", False),
+            ("libmp3lame", "MP3 (MPEG audio layer 3)", False),
+            ("ac3", "ATSC A/52A (AC-3 / Dolby Digital)", False),
+            ("eac3", "ATSC A/52 E-AC-3 (Dolby Digital Plus)", False),
+            ("libopus", "Opus interactive audio codec", False),
+            ("mp2", "MP2 (MPEG audio layer 2)", False),
+            ("flac", "FLAC (Free Lossless Audio Codec)", False),
+            ("pcm_s16le", "PCM signed 16-bit little-endian (MKV/MOV/NUT/AVI)", False),
+            ("pcm_s24le", "PCM signed 24-bit little-endian (MKV/MOV/NUT)", False),
+            ("alac", "ALAC (Apple Lossless Audio Codec)", False),
+            ("libvorbis", "Vorbis audio codec", False),
+        ])
+        self.cc_seg.set_catalog([
+            ("mpegts", "MPEG-TS (MPEG-2 Transport Stream)", False),
+            ("matroska", "Matroska (.mkv)", False),
+            ("mp4", "MP4 (MPEG-4 Part 14)", False),
+            ("nut", "NUT format", False),
+            ("mov", "QuickTime / MOV", False),
+            ("webm", "WebM", False),
+            ("flv", "FLV (Flash Video)", False),
+            ("avi", "AVI (Audio Video Interleaved)", False),
+            ("mpeg", "MPEG-1 Systems / MPEG program stream", False),
+            ("ogg", "Ogg", False),
+            ("asf", "ASF (Advanced / Active Streaming Format)", False),
+        ])
 
         self.scroll = ResponsiveScroll([g_cap, g_res, g_vid, g_aud, g_out, g_cmd], 520)
         lay.addWidget(self.scroll)
         form.changed.connect(self.refresh)
 
     def set_catalog(self, cat: dict) -> None:
-        self.cc_video.set_catalog(cat.get("video", []))
-        self.cc_audio.set_catalog(cat.get("audio", []))
-        self.cc_seg.set_catalog(cat.get("segment", []))
+        if cat.get("video"):
+            self.cc_video.set_catalog(cat["video"])
+        if cat.get("audio"):
+            self.cc_audio.set_catalog(cat["audio"])
+        if cat.get("segment"):
+            self.cc_seg.set_catalog(cat["segment"])
+        self.refresh()
 
     def show_test_results(self, results: dict) -> None:
-        combos = {"video": self.cc_video, "audio": self.cc_audio, "segment": self.cc_seg}
+        combos = {"video": self.cc_video, "audio": self.cc_audio, "segment": self.cc_seg, "ring": self.cc_ring}
         for kind, r in results.items():
-            cc = combos[kind]
+            cc = combos.get(kind)
+            if cc is None:
+                continue
             text = ("– " if r.get("skipped") else "✔ " if r["ok"] else "✖ ") + r["summary"] + ("\n" + "\n".join(r["lines"]) if r["lines"] else "")
             cc.show_result(r["ok"], text)
             cc.note.setToolTip((r.get("command") or "") + ("\n\n" + r["stderr"] if r.get("stderr") else ""))
@@ -190,10 +260,11 @@ class MediaTab(QWidget):
         self.btn_test_all.setEnabled(True)
 
     def testing(self, kinds: list[str]) -> None:
-        combos = {"video": self.cc_video, "audio": self.cc_audio, "segment": self.cc_seg}
+        combos = {"video": self.cc_video, "audio": self.cc_audio, "segment": self.cc_seg, "ring": self.cc_ring}
         for k in kinds:
-            combos[k].btn_test.setEnabled(False)
-            combos[k].show_result(True, "Testing …")
+            if k in combos:
+                combos[k].btn_test.setEnabled(False)
+                combos[k].show_result(True, "Testing …")
         self.btn_test_all.setEnabled(False)
 
     def _sync_overrides(self, old: dict, new: dict) -> int:
@@ -216,8 +287,12 @@ class MediaTab(QWidget):
         return n
 
     def _apply_cmd_to_gui(self, cmd_text: str, kind: str) -> None:
-        """Parse manual FFmpeg command edits and update the corresponding GUI controls."""
-        updates = ff.parse_cmdline_to_cfg(cmd_text, kind)
+        """
+        Parse manual FFmpeg command edits, enforce container/codec/parameter compatibility,
+        auto-revert any invalid parameter in the command line, and sync valid settings to the GUI.
+        """
+        cur_cfg = self.get_all()
+        sanitized_cmd, updates, reversions = ff.enforce_and_parse_cmdline(cmd_text, cur_cfg, kind)
         applied = []
         for k, val in updates.items():
             if k in self.form.w:
@@ -226,9 +301,25 @@ class MediaTab(QWidget):
                     applied.append(f"{k}={val}")
                 except Exception:
                     pass
-        if applied:
-            self.form.changed.emit()
-            target_ed = self.ed_rec if kind == "record" else self.ed_save
+        target_ed = self.ed_rec if kind == "record" else self.ed_save
+        if reversions:
+            # If the user was editing a custom override, replace the invalid parameter inside the command text immediately
+            if target_ed.override():
+                target_ed.replace_override(sanitized_cmd)
+            else:
+                target_ed.text.blockSignals(True)
+                target_ed.text.setPlainText(sanitized_cmd)
+                target_ed.text.blockSignals(False)
+                target_ed._auto_fit_height()
+        self.form.changed.emit()
+        if reversions:
+            msg = "⇄ Reverted unsupported CLI parameter(s): " + " ; ".join(reversions)
+            if applied:
+                msg += "  |  Synced: " + ", ".join(applied)
+            target_ed.notice.setText(msg)
+            target_ed.notice.setVisible(True)
+            QTimer.singleShot(8000, lambda: target_ed.notice.setVisible(False))
+        elif applied:
             target_ed.notice.setText("⇄ Applied to GUI: " + ", ".join(applied))
             target_ed.notice.setVisible(True)
             QTimer.singleShot(5000, lambda: target_ed.notice.setVisible(False))
@@ -236,58 +327,120 @@ class MediaTab(QWidget):
     def set_capture_note(self, text: str) -> None:
         self.cap_note.setText(text)
 
-    def refresh(self) -> None:
+    def _enforce_gui_compatibility(self, cfg: dict[str, Any]) -> bool:
+        """
+        Grey out incompatible codecs, containers, sample rates, channels, and bitrates in the GUI dropdowns,
+        and coerce any incompatible selection to a valid option. Returns True if any value was coerced.
+        """
         f = self.form
-        cfg = self.get_all()
-        if self._last_cfg is not None:
-            r = self._sync_overrides(self._last_cfg, cfg)
-            if r > 0:
-                cfg = self.get_all()
-            if r >= 0:
-                self._last_cfg = dict(cfg)
-        else:
-            self._last_cfg = dict(cfg)
-        rc, cap, enc = cfg["rate_control"], cfg["capture"], cfg["video_encoder"]
-        f.w["video_bitrate"].setEnabled(rc in ("cbr", "vbr"))
-        f.w["max_bitrate"].setEnabled(rc == "vbr")
-        f.w["quality"].setEnabled(rc == "cq")
-        f.w["monitor"].setEnabled(cap in ("ddagrab", "gfxcapture") and not (cap == "gfxcapture" and cfg["capture_window"]))
-        f.w["capture_window"].setEnabled(cap == "gfxcapture")
-        f.w["region"].setEnabled(cap == "gdigrab")
-        f.w["zero_copy"].setEnabled(cap in ("ddagrab", "gfxcapture") and "nvenc" in enc)
-        f.w["capture_retry_max"].setEnabled(cfg["capture_retry"])
+        changed_any = False
         ring = core.effective_mode(cfg) == "ring"
-        for k in ("keyframe_seconds", "ring_storage", "ring_size_mb", "ring_format"):
-            if k in f.w:
-                f.w[k].setEnabled(ring)
-        self.cc_seg.setEnabled(not ring)
-        self.cc_seg.btn_test.setEnabled(not ring)
-        self.ed_save.setVisible(not ring)
-        cap = core.ring_capacity_bytes(cfg) / 1048576
-        if cfg["buffer_mode"] == "ring" and not ring:
-            self.ring_note.setText("A custom recording command that does not write to pipe:1 is active, so the "
-                                   "classic segment buffer is used. Press Reset in the command box to go back to the ring.")
-        elif ring:
-            self.ring_note.setText(
-                f"Circular buffer: ONE continuous MPEG-TS stream in a ring of about {cap:.0f} MB "
-                f"({'RAM' if cfg['ring_storage'] == 'memory' else 'file in the buffer folder'}). The oldest data is "
-                f"released bit by bit as new data arrives (never in 5-second jumps), so the last {cfg['buffer_seconds']} s "
-                f"are always there, plus at most {cfg['keyframe_seconds']:g} s of lead-in because a clip must start on a "
-                "keyframe. Clips are streamed straight into FFmpeg: no joining, no probing - saving is instant.")
-        else:
-            self.ring_note.setText("Classic mode: 5-second segment files that are overwritten one by one (the "
-                                   "buffer jumps by 5 s each time). Needed only for containers other than MPEG-TS.")
-        self.audio_group.setEnabled(cfg["audio_source"] != "none")
-        self.audio_note.setVisible(cfg["audio_source"] == "none")
-        sw = core.soft_warnings(cfg)
-        self.audio_warn.setText("⚠ " + "\n⚠ ".join(sw))
-        self.audio_warn.setVisible(bool(sw))
-        warn = core.command_warnings(cfg)
+        active_fmt = (cfg["ring_format"] if ring else cfg["segment_format"]).strip().lower()
+
+        # 1. Filter video & audio encoder dropdowns for the active container
+        prev_v, prev_a = self.cc_video.value(), self.cc_audio.value()
+        self.cc_video.set_container_filter(active_fmt)
+        self.cc_audio.set_container_filter(active_fmt)
+        if self.cc_video.value() != prev_v:
+            cfg["video_encoder"] = self.cc_video.value()
+            changed_any = True
+        if self.cc_audio.value() != prev_a:
+            cfg["audio_codec"] = self.cc_audio.value()
+            changed_any = True
+
+        # 2. Filter audio sample rate (-ar), channels (-ac), and bitrate (-b:a) for the active audio codec & container
+        a_codec = cfg["audio_codec"]
+        allowed_rates = ff.allowed_audio_sample_rates(a_codec, active_fmt)
+        w_sr = f.w.get("audio_sample_rate")
+        if isinstance(w_sr, EditableParamCombo):
+            w_sr.set_allowed_values(allowed_rates, f"Not supported by {a_codec} in {active_fmt}")
+            if cfg["audio_sample_rate"] not in allowed_rates:
+                valid_sr = 48000 if 48000 in allowed_rates else allowed_rates[-1]
+                f.set_value("audio_sample_rate", valid_sr)
+                cfg["audio_sample_rate"] = valid_sr
+                changed_any = True
+
+        allowed_chs = ff.allowed_audio_channels(a_codec, active_fmt)
+        w_ch = f.w.get("audio_channels")
+        if isinstance(w_ch, EditableParamCombo):
+            w_ch.set_allowed_values(allowed_chs, f"Not supported by {a_codec}")
+            if cfg["audio_channels"] not in allowed_chs:
+                valid_ch = 2 if 2 in allowed_chs else allowed_chs[0]
+                f.set_value("audio_channels", valid_ch)
+                cfg["audio_channels"] = valid_ch
+                changed_any = True
+
+        supports_br = ff.audio_supports_bitrate(a_codec, active_fmt)
+        if "audio_bitrate" in f.w:
+            f.w["audio_bitrate"].setEnabled(supports_br)
+
+        return changed_any
+
+    def refresh(self) -> None:
+        if self._in_refresh:
+            return
+        self._in_refresh = True
         try:
-            self.ed_rec.set_context(core.record_template(cfg), core.record_preview(cfg), warn)
-            self.ed_save.set_context(core.save_template(cfg), core.save_preview(cfg), [])
-        except Exception as e:
-            self.ed_rec.set_context("", f"(cannot build the command yet: {e})", [])
+            f = self.form
+            cfg = self.get_all()
+            if self._enforce_gui_compatibility(cfg):
+                cfg = self.get_all()
+            if self._last_cfg is not None:
+                r = self._sync_overrides(self._last_cfg, cfg)
+                if r > 0:
+                    cfg = self.get_all()
+                if r >= 0:
+                    self._last_cfg = dict(cfg)
+            else:
+                self._last_cfg = dict(cfg)
+            rc, cap, enc = cfg["rate_control"], cfg["capture"], cfg["video_encoder"]
+            f.w["video_bitrate"].setEnabled(rc in ("cbr", "vbr"))
+            f.w["max_bitrate"].setEnabled(rc == "vbr")
+            f.w["quality"].setEnabled(rc == "cq")
+            f.w["monitor"].setEnabled(cap in ("ddagrab", "gfxcapture") and not (cap == "gfxcapture" and cfg["capture_window"]))
+            f.w["capture_window"].setEnabled(cap == "gfxcapture")
+            f.w["region"].setEnabled(cap == "gdigrab")
+            f.w["zero_copy"].setEnabled(cap in ("ddagrab", "gfxcapture") and "nvenc" in enc)
+            f.w["capture_retry_max"].setEnabled(cfg["capture_retry"])
+            ring = core.effective_mode(cfg) == "ring"
+            for k in ("keyframe_seconds", "ring_storage", "ring_size_mb", "ring_format"):
+                if k in f.w:
+                    f.w[k].setEnabled(ring)
+            self.cc_ring.btn_test.setEnabled(ring)
+            self.cc_seg.setEnabled(not ring)
+            self.cc_seg.btn_test.setEnabled(not ring)
+            was_save_vis = self.ed_save.isVisible()
+            self.ed_save.setVisible(not ring)
+            cap_mb = core.ring_capacity_bytes(cfg) / 1048576
+            if cfg["buffer_mode"] == "ring" and not ring:
+                self.ring_note.setText("A custom recording command that does not write to pipe:1 is active, so the "
+                                       "classic segment buffer is used. Press Reset in the command box to go back to the ring.")
+            elif ring:
+                rfmt_up = (cfg.get("ring_format") or "mpegts").upper()
+                self.ring_note.setText(
+                    f"Circular buffer: ONE continuous {rfmt_up} stream in a ring of about {cap_mb:.0f} MB "
+                    f"({'RAM' if cfg['ring_storage'] == 'memory' else 'file in the buffer folder'}). The oldest data is "
+                    f"released bit by bit as new data arrives (never in 5-second jumps), so the last {cfg['buffer_seconds']} s "
+                    f"are always there, plus at most {cfg['keyframe_seconds']:g} s of lead-in because a clip must start on a "
+                    "keyframe. Clips are streamed straight into FFmpeg: no joining, no probing - saving is instant.")
+            else:
+                self.ring_note.setText("Classic mode: 5-second segment files that are overwritten one by one (the "
+                                       "buffer jumps by 5 s each time). Needed only for segment containers.")
+            self.audio_group.setEnabled(cfg["audio_source"] != "none")
+            self.audio_note.setVisible(cfg["audio_source"] == "none")
+            self.audio_warn.setVisible(False)
+            warn = core.command_warnings(cfg)
+            try:
+                self.ed_rec.set_context(core.record_template(cfg), core.record_preview(cfg), warn)
+                self.ed_save.set_context(core.save_template(cfg), core.save_preview(cfg), [])
+            except Exception as e:
+                self.ed_rec.set_context("", f"(cannot build the command yet: {e})", [])
+            self.ed_rec._auto_fit_height()
+            self.ed_save._auto_fit_height()
+            if was_save_vis != (not ring) or hasattr(self, "scroll"):
+                self.scroll.inner.refresh_geometries()
+        finally:
+            self._in_refresh = False
 
 
 # =========================================================================== System Settings tab
@@ -336,10 +489,7 @@ class SystemTab(QWidget):
         b.clicked.connect(self.ffmpeg_setup_requested)
         bu = QPushButton("Check for a newer FFmpeg…")
         bu.clicked.connect(self.ffmpeg_update_requested)
-        row_b = QHBoxLayout()
-        row_b.addWidget(b)
-        row_b.addWidget(bu)
-        f3.addRow(row_b)
+        f3.addRow(hbox_row(b, bu, stretch_first=False))
         form.row(f3, "ffmpeg_channel")
         form.row(f3, "ffmpeg_package")
         self.pkg_note = note_label("", "infobox")
@@ -366,10 +516,7 @@ class SystemTab(QWidget):
                       self._set_device, self.dev_combo.currentIndexChanged)
         self.btn_scan = QPushButton("Rescan")
         self.btn_scan.clicked.connect(self.scan_devices)
-        row = QHBoxLayout()
-        row.addWidget(self.dev_combo, 1)
-        row.addWidget(self.btn_scan)
-        f4.addRow("Output device:", row)
+        f4.addRow("Output device:", hbox_row(self.dev_combo, self.btn_scan, stretch_first=True))
         self.dev_info = note_label("")
         f4.addRow(self.dev_info)
         form.row(f4, "follow_default_audio")
@@ -394,14 +541,11 @@ class SystemTab(QWidget):
             form.row(f5, k)
         self.screens_info = note_label("")
         f5.addRow(self.screens_info)
-        row_p = QHBoxLayout()
         bt = QPushButton("Preview clip pop-up")
         bt.clicked.connect(self.preview_toast)
         bt2 = QPushButton("Preview on / off pop-up")
         bt2.clicked.connect(self.preview_status)
-        row_p.addWidget(bt)
-        row_p.addWidget(bt2)
-        f5.addRow(row_p)
+        f5.addRow(hbox_row(bt, bt2, stretch_first=False))
 
         g6, f6 = group("Dashboard overlay (Universal Video Player)")
         for k in ("dashboard_monitor", "dashboard_opacity", "dashboard_bg_color", "dashboard_accent_color",
@@ -505,13 +649,10 @@ class SystemTab(QWidget):
             form.row(f10, k)
         self.log_status = note_label("")
         f10.addRow(self.log_status)
-        row2 = QHBoxLayout()
         bv, bo = QPushButton("Verify log integrity"), QPushButton("Open tool folder")
         bv.clicked.connect(self.verify_requested)
         bo.clicked.connect(lambda: open_path(core.APP_DIR))
-        row2.addWidget(bv)
-        row2.addWidget(bo)
-        f10.addRow(row2)
+        f10.addRow(hbox_row(bv, bo, stretch_first=False))
         f10.addRow("Config file:", self._path_label(core.CONFIG_PATH))
         f10.addRow("Log file:", self._path_label(core.LOG_PATH))
 
@@ -652,13 +793,13 @@ class SystemTab(QWidget):
         self.dshow_combo.setEditText(cur_ds)
         self.dshow_combo.blockSignals(False)
         self._update_enabled()
+        if hasattr(self, "scroll"):
+            self.scroll.inner.refresh_geometries()
 
 
 # =========================================================================== Logs tab
 class LogTab(QWidget):
     COLORS = {"TRACE": "#7d8590", "INFO": "#d6dae3", "WARNING": C_WARN, "ERROR": C_ERR}
-    FILTER_CHOICES = (("TRACE  (show everything)", "TRACE"), ("INFO and above", "INFO"),
-                      ("WARNING and above", "WARNING"), ("ERROR only", "ERROR"))
     verify_requested = Signal()
     diagnostics_requested = Signal(str)
 
@@ -666,7 +807,6 @@ class LogTab(QWidget):
         super().__init__()
         self._first = True
         self._gen = hub.generation
-        self._min = core.LEVELS["TRACE"]
         self._search = ""
         self._queue: deque = deque()
         self._rendering = False
@@ -677,30 +817,34 @@ class LogTab(QWidget):
             self._fmts[lv] = f
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
+        # GUI console view filter levels (completely independent from Export levels)
         self._allowed_levels: set[str] = {"ERROR", "WARNING", "INFO", "TRACE"}
         bar = QHBoxLayout()
-        bar.addWidget(QLabel("Levels & Export:"))
-        self.btn_levels = QPushButton("☑ Levels (ERROR, WARN, INFO, TRACE) ▾")
+        bar.setSpacing(8)
+        bar.addWidget(QLabel("Export:"))
+        self.btn_levels = QPushButton("📤 Export (ERROR, WARN, INFO, TRACE) ▾")
         self.btn_levels.setObjectName("primary")
-        self.btn_levels.setToolTip("Open multi-level checkbox selector with Individual/Accumulated & [A] Archive exporter")
+        self.btn_levels.setToolTip("Select log levels to export to disk / .zip archive (does not affect the GUI log view)")
         self.level_popup = LogLevelExportPopup(self)
-        self.level_popup.filter_changed.connect(self._on_levels_checked)
+        self.level_popup.selection_changed.connect(self._on_export_selection_changed)
         self.level_popup.export_triggered.connect(self._on_export_levels)
         self.btn_levels.clicked.connect(self._show_level_popup)
-        self.combo = QComboBox()
-        for text, data in self.FILTER_CHOICES:
-            self.combo.addItem(text, data)
-        shrinkable(self.combo, 10)
-        guard_wheel(self.combo)
-        self.combo.setToolTip("Quick minimum-level filter")
-        self.combo.currentIndexChanged.connect(self._filter_changed)
+
+        bar.addWidget(self.btn_levels)
+        bar.addSpacing(6)
+        bar.addWidget(QLabel("Filter View:"))
+        self.btn_filter = QPushButton("☑ Filter (ERROR, WARN, INFO, TRACE) ▾")
+        self.btn_filter.setToolTip("Checkbox filter for which log levels are displayed in the GUI console")
+        self.filter_popup = LogViewFilterPopup(self)
+        self.filter_popup.filter_changed.connect(self._on_filter_levels_checked)
+        self.btn_filter.clicked.connect(self._show_filter_popup)
+        bar.addWidget(self.btn_filter)
+
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search text…")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._search_changed)
         self.search.setMinimumWidth(80)
-        bar.addWidget(self.btn_levels)
-        bar.addWidget(self.combo)
         bar.addWidget(self.search, 1)
         lay.addLayout(bar)
         bar2 = QHBoxLayout()
@@ -739,14 +883,31 @@ class LogTab(QWidget):
         self._rerender()
         self._update_status()
 
+    @staticmethod
+    def _short_lv_list(levels: list[str]) -> str:
+        if not levels:
+            return "NONE"
+        short = ["WARN" if lv == "WARNING" else lv for lv in levels]
+        return ", ".join(short)
+
     def _show_level_popup(self) -> None:
         pos = self.btn_levels.mapToGlobal(self.btn_levels.rect().bottomLeft())
         self.level_popup.move(pos)
         self.level_popup.show()
 
-    def _on_levels_checked(self, levels: list[str]) -> None:
+    def _show_filter_popup(self) -> None:
+        pos = self.btn_filter.mapToGlobal(self.btn_filter.rect().bottomLeft())
+        self.filter_popup.move(pos)
+        self.filter_popup.show()
+
+    def _on_export_selection_changed(self, levels: list[str]) -> None:
+        """Update only the Export button label; never alter the GUI console filter."""
+        self.btn_levels.setText(f"📤 Export ({self._short_lv_list(levels)}) ▾")
+
+    def _on_filter_levels_checked(self, levels: list[str]) -> None:
+        """Update the GUI view filter from the checkbox dropdown and re-render from per-level history."""
         self._allowed_levels = set(levels)
-        self.btn_levels.setText(f"☑ Levels ({', '.join(levels)}) ▾")
+        self.btn_filter.setText(f"☑ Filter ({self._short_lv_list(levels)}) ▾")
         self._rerender()
 
     def _on_export_levels(self, levels: list[str], mode: str, do_archive: bool) -> None:
@@ -763,7 +924,7 @@ class LogTab(QWidget):
             QMessageBox.warning(self, "Log Export Failed", str(e))
 
     def _passes(self, e: tuple) -> bool:
-        if e[1] not in self._allowed_levels or core.LEVELS[e[1]] < self._min:
+        if e[1] not in self._allowed_levels:
             return False
         return not self._search or self._search in (e[2] + " " + str(e[4])).lower()
 
@@ -772,10 +933,6 @@ class LogTab(QWidget):
         ts, level, comp, _t, msg = e
         t = datetime.fromtimestamp(ts)
         return f"{t:%H:%M:%S}.{int(ts * 1000) % 1000:03d}  {level:<7} {comp:<7} {msg}"
-
-    def _filter_changed(self) -> None:
-        self._min = core.LEVELS[self.combo.currentData()]
-        self._rerender()
 
     def _search_changed(self, text: str) -> None:
         self._search = text.strip().lower()
@@ -788,7 +945,9 @@ class LogTab(QWidget):
 
     def _rerender(self) -> None:
         self._clear_view()
-        self._queue.extend(e for e in hub.snapshot() if self._passes(e))
+        if not self._allowed_levels:
+            return
+        self._queue.extend(e for e in hub.snapshot(levels=self._allowed_levels) if self._passes(e))
         self._schedule()
 
     def _pump(self) -> None:
@@ -796,7 +955,7 @@ class LogTab(QWidget):
         if gen != self._gen:
             self._gen = gen
             self._clear_view()
-            entries = hub.snapshot()
+            entries = hub.snapshot(levels=self._allowed_levels)
         self._queue.extend(e for e in entries if self._passes(e))
         self._schedule()
 
@@ -895,6 +1054,7 @@ class MainWindow(QMainWindow):
         b.dash_key.connect(lambda k: self.dashboard.nav(k))
         b.toast_ready.connect(self._show_toast)
         b.selftest_done.connect(self._show_selftest)
+        b.ffmpeg_status.connect(self._on_ffmpeg_status)
 
         self.engine = core.Engine(cfg)
         self.focus = win.FocusTracker()
@@ -1043,9 +1203,15 @@ class MainWindow(QMainWindow):
     def _tab_changed(self, i: int) -> None:
         """The audio-device list is only looked up when the System Settings tab is first opened (it starts a
         helper process, which is wasted work at program start)."""
+        if _ParamPopupList._active_popup is not None:
+            _ParamPopupList._active_popup.hide()
         if i == 1 and not self._devices_scanned:
             self._devices_scanned = True
             self.system.scan_devices()
+        w = self.tabs.widget(i)
+        if w is not None:
+            for rw in w.findChildren(ReflowWidget):
+                QTimer.singleShot(0, rw.refresh_geometries)
 
     def _start_background(self) -> None:
         rs.apply_self(self.cfg)
@@ -1243,7 +1409,8 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
-        self._layout_header(self.width() < 780)
+        if hasattr(self, "hdr_grid"):
+            self._layout_header(self.width() < 780)
 
     def load_forms(self, cfg: dict[str, Any]) -> None:
         self.media._last_cfg = None                    # loading values is not a GUI edit: do not patch commands
@@ -1280,12 +1447,11 @@ class MainWindow(QMainWindow):
 
     def _use_codec(self, kind: str, name: str) -> None:
         if kind == "capture":
-            w = self.media_form.w["capture"]
-            idx = w.findData(name)
-            if idx >= 0:
-                w.setCurrentIndex(idx)
+            self.media_form.set_value("capture", name)
+            self.media_form.changed.emit()
             return
-        {"video": self.media.cc_video, "audio": self.media.cc_audio, "segment": self.media.cc_seg}[kind].set_value(name)
+        {"video": self.media.cc_video, "audio": self.media.cc_audio,
+         "segment": self.media.cc_seg, "ring": self.media.cc_ring}[kind].set_value(name)
         self.media_form.changed.emit()
 
     def save_settings(self) -> bool:
@@ -1899,6 +2065,7 @@ class MainWindow(QMainWindow):
         m_tools.addAction("Check for a newer FFmpeg…", lambda: self.check_ffmpeg_update(True))
         m_tools.addAction("Video codec reference (?)", lambda: self.help.open("video"))
         m_tools.addAction("Audio codec reference (?)", lambda: self.help.open("audio"))
+        m_tools.addAction("Ring buffer container reference (?)", lambda: self.help.open("ring"))
         m_tools.addAction("Segment container reference (?)", lambda: self.help.open("segment"))
         m_tools.addAction("Capture engine reference (?)", lambda: self.help.open("capture"))
         m_tools.addAction("Test video + audio + segment codecs", lambda: self.run_codec_test("all"))
@@ -2087,7 +2254,6 @@ def main() -> int:
         return 1
     win_ = MainWindow(cfg, notes)
     L.info(f"startup: window built {(time.perf_counter() - _T0) * 1000:.0f} ms after launch")
-    win_.bridge.ffmpeg_status.connect(win_._on_ffmpeg_status)
     if cfg["start_minimized"] and QSystemTrayIcon.isSystemTrayAvailable():
         L.info("starting hidden in the tray")
     else:

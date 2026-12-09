@@ -565,7 +565,14 @@ def save_template(cfg: dict[str, Any]) -> str:
         if cfg["clip_audio"] == "aac":
             toks += ["-c:a", "aac", "-b:a", "320k"]
         elif audio_codec_name(SimpleNamespace(**cfg)) == "s302m":
-            toks += ["-c:a", "pcm_s16le"]        # s302m (the PCM carrier of MPEG-TS) cannot go into mp4 / mkv as is
+            if cfg["container"] in ("mp4", "flv"):
+                toks += ["-c:a", "aac", "-b:a", "320k"]
+            elif cfg["container"] in ("webm", "ogg"):
+                toks += ["-c:a", "libopus", "-b:a", "256k"]
+            elif cfg["container"] == "ts":
+                toks += ["-c:a", "copy"]
+            else:
+                toks += ["-c:a", "pcm_s16le"]    # s302m -> lossless PCM in mkv / mov / avi / nut
     toks += ["-avoid_negative_ts", "make_zero", "{trim}", "{metadata}"]
     if cfg["container"] == "mp4":
         if cfg["clip_faststart"]:
@@ -591,25 +598,11 @@ def save_preview(cfg: dict[str, Any]) -> str:
 
 
 def command_warnings(cfg: dict[str, Any]) -> list[str]:
-    """Advice about codec / container combinations (never blocks)."""
+    """Structural warnings for hand-written custom command overrides only (codec/container compatibility is enforced directly by the GUI and documented in the ? Help reference)."""
     w: list[str] = []
     if cfg["buffer_mode"] == "ring" and effective_mode(cfg) == "segments":
         w.append("this custom recording command does not write to pipe:1, so the circular buffer cannot be used: "
                  "the classic segment buffer is used instead (press Reset to go back to the ring)")
-        return w + _custom_cmd_warnings(cfg)
-    if effective_mode(cfg) == "segments" and cfg["segment_format"].strip().lower() not in ("mpegts", "mpegtsraw"):
-        w.append(f"segment container '{cfg['segment_format']}': use the codec test button to make sure it carries "
-                 "your video and audio codec; segments are joined with the concat demuxer")
-        return w + _custom_cmd_warnings(cfg)
-    if AUDIO_ALIASES.get(cfg["audio_codec"], cfg["audio_codec"]).startswith("pcm_") and cfg["audio_source"] != "none":
-        w.append("MPEG-TS cannot carry plain PCM: s302m (48 kHz, needs -strict -2) is used automatically instead")
-    if not ff.ts_compatible(cfg["video_encoder"], "video"):
-        w.append(f"video encoder '{cfg['video_encoder']}' is probably not carried by the rolling MPEG-TS "
-                 "buffer; recording may fail (H.264 / HEVC / MPEG-2 / MPEG-4 are safe)")
-    if cfg["audio_source"] != "none" and not ff.ts_compatible(
-            AUDIO_ALIASES.get(cfg["audio_codec"], cfg["audio_codec"]), "audio"):
-        w.append(f"audio codec '{cfg['audio_codec']}' is probably not carried by the rolling MPEG-TS "
-                 "buffer (AAC, MP3, MP2, AC3, E-AC3, Opus and PCM are safe)")
     return w + _custom_cmd_warnings(cfg)
 
 
@@ -1638,9 +1631,9 @@ class Engine:
 
 def codec_test(cfg: dict[str, Any], kind: str) -> dict[str, Any]:
     """Really encode ~1.5 s with the CURRENT settings and read the result back with ffprobe.
-    kind: video | audio | segment. See pyir_ffmpeg.test_codec for the result layout."""
+    kind: video | audio | segment | ring. See pyir_ffmpeg.test_codec for the result layout."""
     c = SimpleNamespace(**cfg)
-    fmt = seg_format(cfg)
+    fmt = cfg.get("ring_format", "mpegts") if kind == "ring" else seg_format(cfg)
     has_audio = cfg["audio_source"] != "none"
     aenc = audio_codec_name(c) if has_audio else ""
     rate, chans = cfg["audio_sample_rate"], cfg["audio_channels"]

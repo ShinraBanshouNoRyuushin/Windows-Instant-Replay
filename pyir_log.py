@@ -3,7 +3,8 @@ Central logging for Instant Replay.
 
 Levels: TRACE < INFO < WARNING < ERROR.  Producers call hub.log(...) from any thread (cheap: one
 level check + queue.put).  A single writer thread formats lines, writes the file, rotates it, keeps
-the in-memory ring buffer for the GUI and takes care of corruption protection:
+the in-memory ring buffer (plus dedicated per-level ring buffers so high-volume TRACE streams never
+evict INFO / WARNING / ERROR history) for the GUI and takes care of corruption protection:
 
   * rotation       when the file reaches max size: pyir.log -> pyir.1.log -> pyir.2.log ...
                    (optionally gzip-compressed), oldest backup deleted
@@ -39,6 +40,9 @@ LEVEL_NAMES = ("TRACE", "INFO", "WARNING", "ERROR")
 RING_SIZE = 20000                 # entries kept in memory for the GUI log view
 CHECKPOINT_TAG = "#CHECKPOINT"
 _CP_RE = re.compile(rb"#CHECKPOINT lines=(\d+) crc32=([0-9a-f]{8})")
+_LOG_LINE_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3})\s*\|\s*(TRACE|INFO|WARNING|ERROR)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.*)$"
+)
 
 
 class LogOptions:
@@ -148,6 +152,25 @@ def describe_report(rep: dict[str, Any]) -> str:
     return head + "\n  " + "\n  ".join("PROBLEM: " + p for p in rep["problems"])
 
 
+def parse_log_entries_from_lines(raw_lines: list[str]) -> list[tuple[str, str, str]]:
+    """
+    Group raw log file lines into complete (timestamp_str, level, full_entry_text) records.
+    Preserves 1:1 multi-line structure (such as UNCAUGHT EXCEPTION tracebacks) with their parent entry.
+    """
+    records: list[tuple[str, str, list[str]]] = []
+    for ln in raw_lines:
+        if CHECKPOINT_TAG in ln:
+            continue
+        m = _LOG_LINE_RE.match(ln)
+        if m:
+            ts_str, lv = m.group(1), m.group(2).strip().upper()
+            records.append((ts_str, lv, [ln]))
+        elif records:
+            # Continuation line (e.g. Traceback / File / Error details) belongs to the active log entry
+            records[-1][2].append(ln)
+    return [(ts_str, lv, "\n".join(lines)) for ts_str, lv, lines in records]
+
+
 # ---------------------------------------------------------------------------
 # the hub
 # ---------------------------------------------------------------------------
@@ -159,6 +182,9 @@ class LogHub:
         self._level = LEVELS["INFO"]
         self._level_name = "INFO"
         self._ring: deque = deque(maxlen=RING_SIZE)
+        # Dedicated per-level rings ensure TRACE floods never evict ERROR / WARNING / INFO entries
+        self._level_rings: dict[str, deque] = {lv: deque(maxlen=RING_SIZE) for lv in LEVEL_NAMES}
+        self._seq = 0
         self._pending: list = []
         self._fh = None
         self.path: Path | None = None
@@ -251,9 +277,26 @@ class LogHub:
             out, self._pending = self._pending, []
             return out, self.generation
 
-    def snapshot(self, last: int | None = None) -> list:
+    def snapshot(self, last: int | None = None, levels: set[str] | list[str] | None = None) -> list:
+        """
+        Return chronological log entries.
+        When `levels` is provided (or when TRACE has flooded the main ring), merges from the dedicated
+        per-level rings so ERROR, WARNING, and INFO history is never lost when switching GUI filters.
+        """
         with self._lock:
-            items = list(self._ring)
+            target_levels = {lv.upper() for lv in levels if lv.upper() in LEVELS} if levels else set(LEVEL_NAMES)
+            merged: list[tuple[int, tuple]] = []
+            for lv in target_levels:
+                ring_lv = self._level_rings.get(lv)
+                if ring_lv:
+                    merged.extend(ring_lv)
+            if merged:
+                merged.sort(key=lambda pair: pair[0])
+                items = [pair[1] for pair in merged]
+            else:
+                items = [e for e in self._ring if e[1] in target_levels]
+        if len(items) > RING_SIZE and last is None:
+            items = items[-RING_SIZE:]
         return items[-last:] if last else items
 
     def file_size(self) -> int:
@@ -283,11 +326,12 @@ class LogHub:
     # ---- formatting ------------------------------------------------------
     @staticmethod
     def format_entry(e: tuple) -> str:
+        """Format log entry with 1:1 fidelity for multi-line messages and tracebacks."""
         ts, level, comp, thread, msg = e
         t = datetime.fromtimestamp(ts)
         head = f"{t:%Y-%m-%d %H:%M:%S}.{int(ts * 1000) % 1000:03d} | {level:<7} | {comp:<8} | {thread:<14} | "
         lines = str(msg).splitlines() or [""]
-        return head + lines[0] + "".join("\n" + " " * 4 + ln for ln in lines[1:])
+        return head + lines[0] + "".join("\n" + ln for ln in lines[1:])
 
     # ---- file handling (writer thread only) ----------------------------------
     def _open(self, mode: str) -> None:
@@ -308,7 +352,9 @@ class LogHub:
                    f"cannot write the log file ({type(e).__name__}: {e}); logging continues in memory "
                    "and the file is retried automatically")
             with self._lock:
+                self._seq += 1
                 self._ring.append(ent)
+                self._level_rings["WARNING"].append((self._seq, ent))
                 self._pending.append(ent)
                 self.counts["WARNING"] += 1
 
@@ -460,7 +506,10 @@ class LogHub:
         if e[1] in ("WARNING", "ERROR"):
             self._sync(True)
         with self._lock:
+            self._seq += 1
             self._ring.append(e)
+            if e[1] in self._level_rings:
+                self._level_rings[e[1]].append((self._seq, e))
             self._pending.append(e)
             if e[1] in self.counts:
                 self.counts[e[1]] += 1
@@ -489,6 +538,9 @@ class LogHub:
         self._open("wb")
         with self._lock:
             self._ring.clear()
+            for r in self._level_rings.values():
+                r.clear()
+            self._seq = 0
             self._pending = []
             self.counts = {"WARNING": 0, "ERROR": 0}
             self.generation += 1
@@ -553,12 +605,12 @@ def install_excepthooks(redirect_stdio: bool = True) -> None:
     app = hub.logger("app")
 
     def _hook(exc_type, exc, tb):
-        app.error("UNCAUGHT EXCEPTION\n" + "".join(traceback.format_exception(exc_type, exc, tb)).rstrip())
+        tb_text = "".join(traceback.format_exception(exc_type, exc, tb)).rstrip()
+        app.error("UNCAUGHT EXCEPTION\n" + tb_text)
 
     def _thook(args):
-        app.error(f"UNCAUGHT EXCEPTION in thread {getattr(args.thread, 'name', '?')}\n"
-                  + "".join(traceback.format_exception(args.exc_type, args.exc_value,
-                                                       args.exc_traceback)).rstrip())
+        tb_text = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)).rstrip()
+        app.error(f"UNCAUGHT EXCEPTION in thread {getattr(args.thread, 'name', '?')}\n" + tb_text)
 
     def _unraisable(unraisable_args):
         # Suppress benign closed-pipe finalizer noise from dead FFmpeg Popen objects while logging trace
@@ -636,8 +688,12 @@ def export_logs_by_levels(
     Export log entries matching selected `levels` (subset of ERROR, WARNING, INFO, TRACE).
     mode: "Individual" | "Accumulated"
     do_archive: False -> folder output, True -> .zip archive output ('A' button glowing)
-    Implements Scenarios 1, 2, and 3 including 10 MB per-level isolation.
+    Preserves 1:1 multi-line error/traceback structure and merges per-level memory rings so rotated-out
+    ERROR/WARNING/INFO entries are never lost.
     """
+    hub._sync(True)
+    # Give log-writer a brief moment to flush any queued items
+    time.sleep(0.05)
     hub._sync(True)
     dt = now_dt or datetime.now()
     ms = int(dt.microsecond / 1000)
@@ -646,33 +702,48 @@ def export_logs_by_levels(
     chosen = [lv.upper() for lv in levels if lv.upper() in LEVELS]
     if not chosen:
         chosen = ["ERROR", "WARNING", "INFO", "TRACE"]
+    lv_set = set(chosen)
 
-    # Collect lines from all available log files (oldest backup -> current log) + memory ring fallback
+    # 1. Collect multi-line records from all available log files on disk (oldest backup -> current log)
     log_files = sorted(hub.files(), key=lambda p: p.stat().st_mtime if p.exists() else 0)
     raw_lines: list[str] = []
-    if log_files:
-        for lf in log_files:
-            try:
-                op = gzip.open if lf.suffix == ".gz" else open
-                with op(lf, "rt", encoding="utf-8", errors="replace") as f:
-                    raw_lines.extend(ln.rstrip("\r\n") for ln in f)
-            except Exception:
-                pass
-    if not raw_lines:
-        raw_lines = [hub.format_entry(e) for e in hub.snapshot()]
+    for lf in log_files:
+        try:
+            op = gzip.open if lf.suffix == ".gz" else open
+            with op(lf, "rt", encoding="utf-8", errors="replace") as f:
+                raw_lines.extend(ln.rstrip("\r\n") for ln in f)
+        except Exception:
+            pass
+
+    disk_records = parse_log_entries_from_lines(raw_lines)
+    # Map by first line header to merge any in-memory per-level entries that may have rotated off disk
+    seen_Map: dict[str, tuple[str, str, str]] = {}
+    for ts_str, lv, full_text in disk_records:
+        if lv in lv_set:
+            first_line = full_text.splitlines()[0].strip()
+            seen_Map[first_line] = (ts_str, lv, full_text)
+
+    for e in hub.snapshot(levels=chosen):
+        lv = e[1].upper()
+        if lv not in lv_set:
+            continue
+        full_text = hub.format_entry(e)
+        first_line = full_text.splitlines()[0].strip()
+        m = _LOG_LINE_RE.match(first_line)
+        ts_str = m.group(1) if m else f"{datetime.fromtimestamp(e[0]):%Y-%m-%d %H:%M:%S}.{int(e[0] * 1000) % 1000:03d}"
+        # Prefer the entry with more lines (e.g., full traceback) if both exist
+        prev = seen_Map.get(first_line)
+        if prev is None or len(full_text) > len(prev[2]):
+            seen_Map[first_line] = (ts_str, lv, full_text)
+
+    all_records = sorted(seen_Map.values(), key=lambda r: r[0])
 
     by_level: dict[str, list[str]] = {lv: [] for lv in chosen}
-    accumulated_lines: list[str] = []
-    lv_set = set(chosen)
-    for ln in raw_lines:
-        if CHECKPOINT_TAG in ln:
-            continue
-        parts = ln.split("|")
-        if len(parts) >= 2:
-            lv = parts[1].strip().upper()
-            if lv in lv_set:
-                by_level[lv].append(ln)
-                accumulated_lines.append(ln)
+    accumulated_records: list[tuple[str, str]] = []  # (lv, full_text)
+    for _ts_str, lv, full_text in all_records:
+        if lv in lv_set:
+            by_level[lv].append(full_text)
+            accumulated_records.append((lv, full_text))
 
     base_dir = Path(base_dir)
     base_dir.mkdir(parents=True, exist_ok=True)
@@ -684,6 +755,7 @@ def export_logs_by_levels(
         for lv in chosen
     }
     oversized = {lv for lv, b in level_bytes.items() if len(b) > max_single_bytes}
+    accumulated_lines = [txt for _lv, txt in accumulated_records]
 
     if not do_archive:
         # Scenario 1 (and Scenario 3 unarchived): Folder named "Logs for %Day%-%Date%-%Time%"
@@ -702,11 +774,7 @@ def export_logs_by_levels(
                 written_files.append(str(p))
         else:
             if oversized:
-                # Isolate oversized levels into sub-folders and keep remaining accumulated
-                normal_lines = [
-                    ln for ln in accumulated_lines
-                    if ln.split("|")[1].strip().upper() not in oversized
-                ]
+                normal_lines = [txt for lv, txt in accumulated_records if lv not in oversized]
                 acc_p = out_folder / f"Accumulated_{stamp}.log"
                 acc_p.write_text("\n".join(normal_lines) + ("\n" if normal_lines else ""), encoding="utf-8")
                 written_files.append(str(acc_p))
@@ -729,7 +797,6 @@ def export_logs_by_levels(
             if individual:
                 for lv in chosen:
                     if lv in oversized:
-                        # Sub-archive inside main archive
                         sub_buf_path = base_dir / f"_tmp_{lv}_{stamp}.zip"
                         try:
                             with zipfile.ZipFile(sub_buf_path, "w", zipfile.ZIP_DEFLATED) as szf:
@@ -745,10 +812,7 @@ def export_logs_by_levels(
                         written_entries.append(arc_name)
             else:
                 if oversized:
-                    normal_lines = [
-                        ln for ln in accumulated_lines
-                        if ln.split("|")[1].strip().upper() not in oversized
-                    ]
+                    normal_lines = [txt for lv, txt in accumulated_records if lv not in oversized]
                     zf.writestr(f"Accumulated_{stamp}.log", "\n".join(normal_lines) + ("\n" if normal_lines else ""))
                     written_entries.append(f"Accumulated_{stamp}.log")
                     for lv in sorted(oversized):
