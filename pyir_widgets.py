@@ -267,10 +267,10 @@ def show_in_folder(path: Path) -> None:
 
 
 class WheelGuard(QObject):
-    """Mouse wheel must scroll the page, not silently change a combo box / spin box."""
+    """Mouse wheel must always scroll the page, never silently change a combo box / spin box."""
 
     def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.Type.Wheel and not obj.hasFocus():
+        if ev.type() == QEvent.Type.Wheel:
             ev.ignore()
             return True
         return False
@@ -285,6 +285,8 @@ def guard_wheel(w: QWidget) -> None:
         _WHEEL = WheelGuard()
     w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     w.installEventFilter(_WHEEL)
+    if isinstance(w, QComboBox) and w.lineEdit() is not None:
+        w.lineEdit().installEventFilter(_WHEEL)
 
 
 def shrinkable(cb: QComboBox, chars: int = 10) -> None:
@@ -294,26 +296,51 @@ def shrinkable(cb: QComboBox, chars: int = 10) -> None:
 
 
 # --------------------------------------------------------------------------- responsive layout
+class AutoSizeGroupBox(QGroupBox):
+    """
+    Group box that never allows a parent layout or scroll area to compress it vertically
+    below the full wrapped height of all its rows and NoteLabels.
+    """
+
+    def __init__(self, title: str = "") -> None:
+        super().__init__(title)
+        sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
+        sp.setHeightForWidth(True)
+        self.setSizePolicy(sp)
+
+    def minimumSizeHint(self) -> QSize:
+        sh = super().sizeHint()
+        msh = super().minimumSizeHint()
+        return QSize(min(220, msh.width()), max(sh.height(), msh.height()))
+
+
 class ReflowWidget(QWidget):
     """Group boxes flow into 1, 2 or 3 columns depending on the available width."""
 
     def __init__(self, items: list[QWidget], min_col_width: int = 500) -> None:
         super().__init__()
         self.items, self.min_col, self._cols = items, min_col_width, 0
+        self._col_widgets: list[QWidget] = []
         self.hbox = QHBoxLayout(self)
         self.hbox.setContentsMargins(8, 4, 8, 12)
         self.hbox.setSpacing(14)
-        self._heights = [max(40, w.sizeHint().height()) for w in items]
+        self.hbox.setSizeConstraint(QHBoxLayout.SizeConstraint.SetMinimumSize)
+        self._heights = [max(60, w.sizeHint().height()) for w in items]
         self._build(1)
 
     def _build(self, cols: int) -> None:
+        for w in self.items:
+            w.setParent(None)
         while self.hbox.count():
             it = self.hbox.takeAt(0)
+            cw = it.widget()
+            if cw is not None:
+                cw.deleteLater()
             lay = it.layout()
             if lay is not None:
-                while lay.count():
-                    lay.takeAt(0)
                 lay.deleteLater()
+        self._col_widgets.clear()
+        self._heights = [max(60, w.sizeHint().height()) for w in self.items]
         buckets: list[list[QWidget]] = [[] for _ in range(cols)]
         load = [0] * cols
         for w, h in zip(self.items, self._heights):
@@ -321,30 +348,48 @@ class ReflowWidget(QWidget):
             buckets[i].append(w)
             load[i] += h
         for b in buckets:
-            v = QVBoxLayout()
-            v.setSpacing(10)
+            col_w = QWidget(self)
+            col_w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
+            v = QVBoxLayout(col_w)
+            v.setContentsMargins(0, 0, 0, 0)
+            v.setSpacing(12)
+            v.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
             for w in b:
                 v.addWidget(w)
+                w.show()
             v.addStretch(1)
-            self.hbox.addLayout(v, 1)
+            self.hbox.addWidget(col_w, 1)
+            self._col_widgets.append(col_w)
         self._cols = cols
+        QTimer.singleShot(0, self.refresh_geometries)
 
     def refresh_geometries(self) -> None:
-        """Force all column layouts and child group boxes to recompute their dynamic heights."""
+        """Force all child NoteLabels, group boxes, and column widgets to recompute their dynamic heights."""
         for w in self.items:
+            for nl in w.findChildren(NoteLabel):
+                nl._sync_wrapped_height(notify=False)
             if w.layout() is not None:
                 w.layout().invalidate()
-                w.layout().activate()
             w.updateGeometry()
+        for cw in self._col_widgets:
+            if cw.layout() is not None:
+                cw.layout().invalidate()
+            cw.updateGeometry()
         if self.hbox is not None:
             self.hbox.invalidate()
             self.hbox.activate()
         self.updateGeometry()
 
+    def showEvent(self, ev) -> None:
+        super().showEvent(ev)
+        QTimer.singleShot(0, self.refresh_geometries)
+
     def resizeEvent(self, ev) -> None:
         cols = max(1, min(3, (self.width() - 16) // self.min_col))
         if cols != self._cols:
             self._build(cols)
+        else:
+            QTimer.singleShot(0, self.refresh_geometries)
         super().resizeEvent(ev)
 
 
@@ -358,73 +403,143 @@ class ResponsiveScroll(QScrollArea):
         self.setWidgetResizable(True)
         self.inner = ReflowWidget(items, min_col_width)
         self.setWidget(self.inner)
+        if self.verticalScrollBar() is not None:
+            self.verticalScrollBar().valueChanged.connect(self._on_scroll_hide_popups)
+
+    @staticmethod
+    def _on_scroll_hide_popups(_v: int = 0) -> None:
+        if _ParamPopupList._active_popup is not None and _ParamPopupList._active_popup.isVisible():
+            _ParamPopupList._active_popup.hide()
+        pop = QApplication.activePopupWidget()
+        if pop is not None:
+            pop.hide()
 
 
 def group(title: str) -> tuple[QGroupBox, QFormLayout]:
-    g = QGroupBox(title)
-    g.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+    g = AutoSizeGroupBox(title)
     f = QFormLayout(g)
-    f.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+    f.setContentsMargins(10, 12, 10, 10)
+    f.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
     f.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-    f.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+    f.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+    f.setSizeConstraint(QFormLayout.SizeConstraint.SetMinimumSize)
     f.setHorizontalSpacing(12)
     f.setVerticalSpacing(8)
     return g, f
 
 
+def hbox_row(*widgets: QWidget, stretch_first: bool = True) -> QWidget:
+    """Wrap a horizontal row of widgets into a QWidget container so QFormLayout never squishes sub-layouts."""
+    container = QWidget()
+    container.setMinimumHeight(30)
+    container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    lay = QHBoxLayout(container)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(6)
+    for idx, w in enumerate(widgets):
+        lay.addWidget(w, 1 if (idx == 0 and stretch_first) else 0)
+    return container
+
+
 class NoteLabel(QLabel):
-    """Word-wrapped label whose height dynamically follows its wrapped text even when updated after layout."""
+    """Word-wrapped label whose height dynamically follows its wrapped text across all window sizes."""
 
     def __init__(self, text: str = "") -> None:
         super().__init__(text)
         self.setWordWrap(True)
-        sp = self.sizePolicy()
-        sp.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
-        sp.setVerticalPolicy(QSizePolicy.Policy.MinimumExpanding)
+        self._reflow_pending = False
+        sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding)
         sp.setHeightForWidth(True)
         self.setSizePolicy(sp)
 
-    def _sync_wrapped_height(self) -> None:
+    def _effective_width(self) -> int:
+        if self.isVisible() and self.width() > 45:
+            return self.width()
+        p = self.parentWidget()
+        if p is not None and p.isVisible() and p.width() > 80:
+            return max(160, p.width() - 32)
+        return 320
+
+    def _calc_height_for_width(self, w: int) -> int:
+        import re as _re
         txt = self.text()
-        if not txt:
-            self.setMinimumHeight(0)
+        if not txt or not txt.strip():
+            return 0
+        boxed = self.objectName() in ("infobox", "warnbox", "errbox")
+        pad_x = 28 if boxed else 8
+        pad_y = 24 if boxed else 8
+        inner_w = max(80, w - pad_x)
+        plain = _re.sub(r"<[^>]+>", "", txt.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n"))
+        rect = self.fontMetrics().boundingRect(
+            QRect(0, 0, inner_w, 10000),
+            int(Qt.TextFlag.TextWordWrap),
+            plain,
+        )
+        sh = super().heightForWidth(w) if super().hasHeightForWidth() else 0
+        return max(rect.height() + pad_y, sh + 4, 24)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, w: int) -> int:
+        return self._calc_height_for_width(w)
+
+    def sizeHint(self) -> QSize:
+        w = self._effective_width()
+        return QSize(w, self._calc_height_for_width(w))
+
+    def minimumSizeHint(self) -> QSize:
+        w = self._effective_width()
+        return QSize(100, self._calc_height_for_width(w))
+
+    def _schedule_parent_reflow(self) -> None:
+        if self._reflow_pending:
             return
-        w = self.width()
-        if w <= 30 and self.parentWidget() is not None:
-            w = max(200, self.parentWidget().width() - 32)
-        if w > 30:
-            boxed = self.objectName() in ("infobox", "warnbox", "errbox")
-            inner_w = max(80, w - (24 if boxed else 6))
-            rect = self.fontMetrics().boundingRect(
-                QRect(0, 0, inner_w, 10000),
-                int(Qt.TextFlag.TextWordWrap),
-                txt,
-            )
-            pad = 22 if boxed else 8
-            h_hw = self.heightForWidth(w) if self.hasHeightForWidth() else 0
-            target_h = max(rect.height() + pad, h_hw)
-            if target_h > 0 and self.minimumHeight() != target_h:
-                self.setMinimumHeight(target_h)
+        self._reflow_pending = True
+
+        def _do() -> None:
+            self._reflow_pending = False
+            p = self.parentWidget()
+            while p is not None:
+                if isinstance(p, ReflowWidget):
+                    p.refresh_geometries()
+                    return
+                if p.layout() is not None:
+                    p.layout().invalidate()
+                p.updateGeometry()
+                p = p.parentWidget()
+
+        QTimer.singleShot(0, _do)
+
+    def _sync_wrapped_height(self, notify: bool = True) -> None:
+        txt = self.text()
+        if not txt or not txt.strip():
+            if self.minimumHeight() != 0:
+                self.setMinimumHeight(0)
+                self.updateGeometry()
+                if notify:
+                    self._schedule_parent_reflow()
+            return
+        w = self._effective_width()
+        target_h = self._calc_height_for_width(w)
+        if target_h > 0 and abs(self.minimumHeight() - target_h) > 1:
+            self.setMinimumHeight(target_h)
+            self.updateGeometry()
+            if notify:
+                self._schedule_parent_reflow()
 
     def setText(self, text: str) -> None:
         super().setText(text)
-        self._sync_wrapped_height()
-        self.updateGeometry()
-        p = self.parentWidget()
-        while p is not None:
-            if p.layout() is not None:
-                p.layout().invalidate()
-                p.layout().activate()
-            p.updateGeometry()
-            p = p.parentWidget()
+        self._sync_wrapped_height(notify=True)
 
     def resizeEvent(self, ev) -> None:
         super().resizeEvent(ev)
-        self._sync_wrapped_height()
+        if ev.size().width() != ev.oldSize().width():
+            self._sync_wrapped_height(notify=True)
 
     def showEvent(self, ev) -> None:
         super().showEvent(ev)
-        self._sync_wrapped_height()
+        self._sync_wrapped_height(notify=True)
 
 
 def note_label(text: str = "", kind: str = "muted") -> QLabel:
@@ -432,6 +547,7 @@ def note_label(text: str = "", kind: str = "muted") -> QLabel:
     lab.setObjectName(kind)
     lab.setWordWrap(True)
     lab.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    lab._sync_wrapped_height(notify=False)
     return lab
 
 
@@ -635,9 +751,11 @@ class ProcessListEditor(QWidget):
 class _ParamPopupList(QFrame):
     """
     Non-activating dropdown list for EditableParamCombo and CodecCombo.
-    Opens underneath the editable lineEdit when clicked while keeping keyboard focus & text cursor inside lineEdit!
+    Opens underneath the editable lineEdit when clicked while keeping keyboard focus & text cursor inside lineEdit.
+    Stays strictly anchored to host_combo and auto-closes on page scroll, outside click, or window move/deactivate.
     """
     item_picked = Signal(str)
+    _active_popup: "_ParamPopupList | None" = None
 
     def __init__(self, host_combo: QComboBox) -> None:
         super().__init__(
@@ -646,6 +764,11 @@ class _ParamPopupList(QFrame):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.host_combo = host_combo
+        self._scroll_bars_hooked: list[Any] = []
+        self._popup_h: int = 120
+        self._anchor_timer = QTimer(self)
+        self._anchor_timer.setInterval(16)
+        self._anchor_timer.timeout.connect(self._sync_anchor_position)
         self.setStyleSheet(
             "QFrame{background:#181b24;border:1px solid #00f0ff;border-radius:6px;}"
             "QListWidget{background:transparent;border:none;outline:none;color:#f2f5fa;}"
@@ -672,12 +795,8 @@ class _ParamPopupList(QFrame):
         self.list.clear()
         model = self.host_combo.model()
         cur_txt = self.host_combo.currentText().strip()
-        ft = filter_text.strip().lower()
-        enabled_count = 0
         for i in range(self.host_combo.count()):
             txt = self.host_combo.itemText(i)
-            if ft and ft not in txt.lower() and ft != cur_txt.lower():
-                pass
             it = QListWidgetItem(txt)
             it.setData(Qt.ItemDataRole.UserRole, txt)
             tip = self.host_combo.itemData(i, Qt.ItemDataRole.ToolTipRole)
@@ -687,23 +806,136 @@ class _ParamPopupList(QFrame):
             if m_item is not None and not m_item.isEnabled():
                 it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEnabled)
                 it.setForeground(QColor("#555d70"))
-            else:
-                enabled_count += 1
             self.list.addItem(it)
             if txt == cur_txt:
                 self.list.setCurrentItem(it)
         return self.list.count()
 
+    def _compute_target_geometry(self) -> QRect | None:
+        if not self.host_combo.isVisible() or not self.host_combo.isEnabled():
+            return None
+        win_top = self.host_combo.window()
+        if win_top is not None and not win_top.isVisible():
+            return None
+        # Ensure host_combo is not scrolled out of its QScrollArea viewport
+        p = self.host_combo.parentWidget()
+        while p is not None:
+            if isinstance(p, QScrollArea):
+                vp = p.viewport()
+                tl_in_vp = self.host_combo.mapTo(vp, QPoint(0, 0))
+                br_in_vp = self.host_combo.mapTo(vp, QPoint(self.host_combo.width(), self.host_combo.height()))
+                if br_in_vp.y() < 0 or tl_in_vp.y() > vp.height():
+                    return None
+                break
+            p = p.parentWidget()
+        w = max(160, self.host_combo.width())
+        h = self._popup_h
+        below_pos = self.host_combo.mapToGlobal(QPoint(0, self.host_combo.height() + 2))
+        screen = QGuiApplication.screenAt(below_pos) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            srect = screen.availableGeometry()
+            if below_pos.y() + h > srect.bottom() and (below_pos.y() - self.host_combo.height() - h - 4) >= srect.top():
+                above_y = self.host_combo.mapToGlobal(QPoint(0, 0)).y() - h - 2
+                return QRect(below_pos.x(), above_y, w, h)
+        return QRect(below_pos.x(), below_pos.y(), w, h)
+
+    def _sync_anchor_position(self) -> None:
+        if not self.isVisible():
+            self._anchor_timer.stop()
+            return
+        rect = self._compute_target_geometry()
+        if rect is None:
+            self.hide()
+            return
+        if self.geometry() != rect:
+            self.setGeometry(rect)
+
+    def _hook_ancestor_scrollbars(self) -> None:
+        self._unhook_ancestor_scrollbars()
+        p = self.host_combo.parentWidget()
+        while p is not None:
+            if isinstance(p, QScrollArea):
+                for sb in (p.verticalScrollBar(), p.horizontalScrollBar()):
+                    if sb is not None:
+                        sb.valueChanged.connect(self.hide)
+                        self._scroll_bars_hooked.append(sb)
+            p = p.parentWidget()
+
+    def _unhook_ancestor_scrollbars(self) -> None:
+        for sb in self._scroll_bars_hooked:
+            try:
+                sb.valueChanged.disconnect(self.hide)
+            except Exception:
+                pass
+        self._scroll_bars_hooked.clear()
+
+    def eventFilter(self, obj, ev) -> bool:
+        if not self.isVisible():
+            return False
+        et = ev.type()
+        if et in (QEvent.Type.WindowDeactivate, QEvent.Type.ApplicationDeactivate):
+            self.hide()
+            return False
+        if et in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+            try:
+                gp = ev.globalPosition().toPoint()
+            except Exception:
+                gp = QPoint(-1, -1)
+            combo_rect = QRect(self.host_combo.mapToGlobal(QPoint(0, 0)), self.host_combo.size())
+            if not self.geometry().contains(gp) and not combo_rect.contains(gp):
+                self.hide()
+            return False
+        if et == QEvent.Type.Wheel:
+            try:
+                gp = ev.globalPosition().toPoint()
+            except Exception:
+                gp = QPoint(-1, -1)
+            if self.geometry().contains(gp):
+                # Mouse is inside the open dropdown: scroll only the dropdown list, never the page behind it!
+                sb = self.list.verticalScrollBar()
+                if sb is not None and sb.isVisible():
+                    delta = ev.angleDelta().y()
+                    sb.setValue(sb.value() - delta // 2)
+                return True
+            else:
+                # Mouse is outside the dropdown: close the popup immediately so it never detaches while scrolling!
+                self.hide()
+                return False
+        return super().eventFilter(obj, ev)
+
+    def showEvent(self, ev) -> None:
+        super().showEvent(ev)
+        qapp = QApplication.instance()
+        if qapp is not None:
+            qapp.installEventFilter(self)
+        self._hook_ancestor_scrollbars()
+        self._anchor_timer.start()
+
+    def hideEvent(self, ev) -> None:
+        self._anchor_timer.stop()
+        self._unhook_ancestor_scrollbars()
+        qapp = QApplication.instance()
+        if qapp is not None:
+            qapp.removeEventFilter(self)
+        if _ParamPopupList._active_popup is self:
+            _ParamPopupList._active_popup = None
+        super().hideEvent(ev)
+
     def popup_below(self) -> None:
+        if _ParamPopupList._active_popup is not None and _ParamPopupList._active_popup is not self:
+            _ParamPopupList._active_popup.hide()
         n = self.sync_from_combo()
         if n == 0:
             self.hide()
             return
-        w = max(160, self.host_combo.width())
         row_h = 28
-        h = min(240, max(56, n * row_h + 10))
-        pos = self.host_combo.mapToGlobal(QPoint(0, self.host_combo.height() + 2))
-        self.setGeometry(pos.x(), pos.y(), w, h)
+        self._popup_h = min(240, max(56, n * row_h + 10))
+        rect = self._compute_target_geometry()
+        if rect is None:
+            self.hide()
+            return
+        self.setGeometry(rect)
+        _ParamPopupList._active_popup = self
         self.show()
         self.raise_()
 
@@ -754,10 +986,10 @@ class EditableParamCombo(QComboBox):
         le = self.lineEdit()
         if obj is le:
             if ev.type() == QEvent.Type.MouseButtonPress and self.isEnabled():
-                # Show dropdown list while preserving cursor & focus inside lineEdit
-                QTimer.singleShot(10, self._open_simultaneous_popup)
+                if not self._popup_list.isVisible():
+                    QTimer.singleShot(10, self._open_simultaneous_popup)
             elif ev.type() == QEvent.Type.KeyPress:
-                if ev.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if ev.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
                     self._popup_list.hide()
         return super().eventFilter(obj, ev)
 
@@ -770,9 +1002,10 @@ class EditableParamCombo(QComboBox):
             le.setFocus(Qt.FocusReason.MouseFocusReason)
 
     def showPopup(self) -> None:
-        # When the right-side arrow of the QComboBox is clicked, also use our non-focus-stealing popup
-        # so the lineEdit remains editable with a visible cursor at the same time!
-        self._open_simultaneous_popup()
+        if self._popup_list.isVisible():
+            self._popup_list.hide()
+        else:
+            self._open_simultaneous_popup()
 
     def hidePopup(self) -> None:
         self._popup_list.hide()
@@ -871,6 +1104,24 @@ class EditableParamCombo(QComboBox):
         self.blockSignals(False)
 
 
+class _CodecInnerCombo(QComboBox):
+    """Inner QComboBox for CodecCombo that routes arrow-button clicks through CodecCombo's anchored _ParamPopupList."""
+
+    def __init__(self, owner: "CodecCombo") -> None:
+        super().__init__(owner)
+        self._owner = owner
+
+    def showPopup(self) -> None:
+        if self._owner._popup_list.isVisible():
+            self._owner._popup_list.hide()
+        else:
+            self._owner._open_simultaneous_popup()
+
+    def hidePopup(self) -> None:
+        self._owner._popup_list.hide()
+        super().hidePopup()
+
+
 class CodecCombo(QWidget):
     """Editable codec / container box (simultaneous dropdown + text edit) with Test and '?' help buttons."""
     changed = Signal()
@@ -887,7 +1138,7 @@ class CodecCombo(QWidget):
         v.setSpacing(3)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        self.combo = QComboBox()
+        self.combo = _CodecInnerCombo(self)
         self.combo.setEditable(True)
         self.combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         shrinkable(self.combo, 12)
@@ -1294,13 +1545,14 @@ class CommandEditor(QFrame):
             self.text.setFixedHeight(target_h)
             if self.layout() is not None:
                 self.layout().invalidate()
-                self.layout().activate()
             self.updateGeometry()
             p = self.parentWidget()
             while p is not None:
+                if isinstance(p, ReflowWidget):
+                    QTimer.singleShot(0, p.refresh_geometries)
+                    break
                 if p.layout() is not None:
                     p.layout().invalidate()
-                    p.layout().activate()
                 p.updateGeometry()
                 p = p.parentWidget()
 
