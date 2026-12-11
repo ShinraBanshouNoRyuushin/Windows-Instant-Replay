@@ -41,7 +41,7 @@
   <circle cx="58" cy="56" r="5" fill="#FF2E63" class="pulse"/>
   <text x="74" y="61" fill="#FF2E63" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="13" font-weight="700" letter-spacing="2">SHINRABANSHOUNORYUUSHIN</text>
   <text x="54" y="128" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="44" font-weight="800">Windows Instant Replay</text>
-  <text x="54" y="168" fill="#cbd5e1" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="19" font-weight="500">Zero-bloat C++23 instant replay for Windows gaming & desktop.</text>
+  <text x="54" y="168" fill="#cbd5e1" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="19" font-weight="500">Zero-bloat C++23 instant replay for Windows gaming &amp; desktop.</text>
   <rect x="54" y="198" width="660" height="40" rx="10" fill="#0f172a" stroke="#FF2E63" stroke-opacity="0.4" stroke-width="1"/>
   <text x="72" y="224" fill="#e2e8f0" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="15" font-weight="600">$ wir.exe --ring 120s   # instant clip</text>
 </svg>
