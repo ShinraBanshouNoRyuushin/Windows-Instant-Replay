@@ -1,10 +1,15 @@
 /**
- * Windows Instant Replay v4.0.0-cpp23 (Cyberpunk 2077 2.5D HUD Edition)
- * Native C++23 entry point + built-in Windows VM LBBDSA programmatic self-test suite.
+ * Windows Instant Replay v5.0.0-cpp23 (Pure Native Windows Desktop Edition)
+ *
+ * - /SUBSYSTEM:WINDOWS native Win32 + GDI+ Cyberpunk 2077 2.5D HUD Desktop Application
+ * - ZERO HTTP webserve tool, ZERO browser launcher, ZERO console window
+ * - Native System Tray Icon (Shell_NotifyIconW) + Custom App Icon on Titlebar/Taskbar/Alt-Tab
+ * - Native Desktop Dashboard & Universal FFmpeg Video Player + Focus-Safe ClipToast
+ * - Built-in Native Windows VM LBBDSA programmatic self-test suite (--self-test)
  */
 
 #include <chrono>
-#include <csignal>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -12,6 +17,8 @@
 #include <vector>
 
 #include "audio_wasapi.hpp"
+#include "dashboard_wnd.hpp"
+#include "desktop_ui.hpp"
 #include "engine.hpp"
 #include "ffmpeg.hpp"
 #include "helpdata.hpp"
@@ -22,18 +29,22 @@
 #include "resources.hpp"
 #include "ring.hpp"
 #include "settings.hpp"
-#include "ui_server.hpp"
+#include "tray.hpp"
 #include "win_platform.hpp"
+
+#ifdef _WIN32
+#include <objidl.h>
+#include <shellapi.h>
+#include <windows.h>
+namespace Gdiplus { using std::min; using std::max; }
+#include <gdiplus.h>
+#endif
 
 using namespace wir;
 
-static std::atomic<bool> g_quit{false};
-
-static void on_sig(int) { g_quit.store(true); }
-
 static int run_windows_self_test() {
     std::cout << "=================================================================\n";
-    std::cout << "  WINDOWS INSTANT REPLAY C++23 — NATIVE WINDOWS VM LBBDSA SUITE\n";
+    std::cout << "  WINDOWS INSTANT REPLAY v5.0.0 — PURE NATIVE DESKTOP LBBDSA\n";
     std::cout << "=================================================================\n";
 
     auto check = [](bool cond, const std::string& label) {
@@ -54,37 +65,46 @@ static int run_windows_self_test() {
           "Gate 1c: All 50 HelpPanel reference entries verified");
     check(validate_all(defs).empty(), "Gate 1d: Default settings pass validate_all() with 0 errors");
 
-    // 2. Native Windows Memory, Priority, Affinity, I/O Priority & RAM Telemetry
+    // 2. Native Windows Desktop Binary, Dual-Icon & Memory/Process Controls
 #ifdef _WIN32
+    wchar_t exe_path[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    UINT icon_count = ExtractIconExW(exe_path, -1, nullptr, nullptr, 0);
+    HICON h_big = load_app_icon(32);
+    HICON h_sm  = load_app_icon(16);
+    check(icon_count >= 1 && h_big != nullptr && h_sm != nullptr,
+          "Gate 2a: Embedded multi-res IDI_APPICON verified (ExtractIconExW=" + std::to_string(icon_count) + ")");
+    if (h_big) DestroyIcon(h_big);
+    if (h_sm)  DestroyIcon(h_sm);
+
     uint32_t pid = GetCurrentProcessId();
     uint64_t tram = total_ram_mb();
     uint64_t fram = free_ram_mb();
-    check(tram > 1024 && fram > 128, "Gate 2a: GlobalMemoryStatusEx telemetry (total=" + std::to_string(tram) + " MB, free=" + std::to_string(fram) + " MB)");
+    check(tram > 1024 && fram > 128, "Gate 2b: GlobalMemoryStatusEx telemetry (total=" + std::to_string(tram) + " MB, free=" + std::to_string(fram) + " MB)");
 
-    // Allocate 32 MB buffer, touch pages, trim working set via EmptyWorkingSet, and verify RSS drop
     {
         std::vector<uint8_t> scratch(32 * 1024 * 1024, 0x5A);
         double rss_before = process_rss_mb(0);
         bool trimmed = trim_working_set();
         double rss_after = process_rss_mb(0);
         check(trimmed && rss_before > 20.0 && rss_after < rss_before,
-              "Gate 2b: Win32 EmptyWorkingSet memory trim verified (" + std::to_string(rss_before) + " MB -> " + std::to_string(rss_after) + " MB)");
+              "Gate 2c: Win32 EmptyWorkingSet memory trim verified (" + std::to_string(rss_before) + " MB -> " + std::to_string(rss_after) + " MB)");
     }
 
     check(set_process_priority(pid, "above_normal") && get_process_priority(pid) == ABOVE_NORMAL_PRIORITY_CLASS,
-          "Gate 2c: Win32 SetPriorityClass(ABOVE_NORMAL) verified");
+          "Gate 2d: Win32 SetPriorityClass(ABOVE_NORMAL) verified");
     check(set_process_priority(pid, "normal") && get_process_priority(pid) == NORMAL_PRIORITY_CLASS,
-          "Gate 2d: Win32 SetPriorityClass(NORMAL) restored");
+          "Gate 2e: Win32 SetPriorityClass(NORMAL) restored");
 
     check(set_process_affinity(pid, {0}) && get_process_affinity(pid) == 1ULL,
-          "Gate 2e: Win32 SetProcessAffinityMask(core 0) verified");
-    check(set_process_affinity(pid, {}), "Gate 2f: Win32 SetProcessAffinityMask(all cores) restored");
+          "Gate 2f: Win32 SetProcessAffinityMask(core 0) verified");
+    check(set_process_affinity(pid, {}), "Gate 2g: Win32 SetProcessAffinityMask(all cores) restored");
 
     bool io_low = set_process_io_priority(pid, true);
     bool io_norm = set_process_io_priority(pid, false);
-    check(io_low && io_norm, "Gate 2g: Win32 NtSetInformationProcess(ProcessIoPriority low/normal) verified");
+    check(io_low && io_norm, "Gate 2h: Win32 NtSetInformationProcess(ProcessIoPriority low/normal) verified");
 
-    // 3. Win32 RegisterHotKey, FocusTracker, QUNS & Non-Activating ClipToast
+    // 3. Win32 RegisterHotKey, FocusTracker, QUNS & Non-Activating GDI+ ClipToast
     HotkeyManager hkm;
     hkm.start();
     std::string hk_err = hkm.set("test_save", "ctrl+shift+alt+f12", [] {});
@@ -99,7 +119,7 @@ static int run_windows_self_test() {
 
     HWND fg_before = GetForegroundWindow();
     NativeClipToast toast;
-    toast.show("LBBDSA Focus-Safety Toast", "Verifying WS_EX_NOACTIVATE + MA_NOACTIVATE", defs, 500);
+    toast.show("LBBDSA Focus-Safety Toast", "Verifying GDI+ WS_EX_NOACTIVATE + MA_NOACTIVATE", defs, 500);
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     HWND fg_during = GetForegroundWindow();
     check(fg_before == fg_during, "Gate 3d: NativeClipToast WS_EX_NOACTIVATE did not steal foreground focus");
@@ -171,36 +191,69 @@ static int run_windows_self_test() {
         double dur = probe_duration_seconds(tools.ffprobe, saved["path"].get<std::string>());
         check(dur >= 0.5, "Gate 6d: ffprobe verified playable saved MP4 clip duration=" + std::to_string(dur) + "s");
     } else {
-        std::cout << "[INFO] Gate 6b-d skipped: ffmpeg.exe not on PATH in this environment\n";
+        std::cout << "[INFO] Gate 6b-d skipped: ffmpeg.exe not found\n";
     }
 
     std::filesystem::remove_all(tmp_dir, ec);
     std::cout << "=================================================================\n";
-    std::cout << "  ALL NATIVE WINDOWS C++23 LBBDSA PROGRAMMATIC GATES PASSED!\n";
+    std::cout << "  ALL PURE NATIVE DESKTOP C++23 LBBDSA PROGRAMMATIC GATES PASSED!\n";
     std::cout << "=================================================================\n";
     return 0;
 }
 
-int main(int argc, char** argv) {
-    std::signal(SIGINT, on_sig);
-    std::signal(SIGTERM, on_sig);
+#ifdef _WIN32
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    int argc = 0;
+    LPWSTR* argv_w = CommandLineToArgvW(GetCommandLineW(), &argc);
 
     bool self_test = false;
-    bool headless_ui = false;
-    int port = 0;
+    bool start_minimized_arg = false;
+    bool seed_demo_clip = false;
 
     for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
+        std::string a = wide_to_utf8(argv_w[i]);
         if (a == "--self-test") self_test = true;
-        else if (a == "--headless-ui") headless_ui = true;
-        else if (a == "--port" && i + 1 < argc) port = std::stoi(argv[++i]);
+        else if (a == "--minimized") start_minimized_arg = true;
+        else if (a == "--seed-demo-clip") seed_demo_clip = true;
     }
+    if (argv_w) LocalFree(argv_w);
+
+    // Initialize GDI+ for anti-aliased Cyberpunk 2077 2.5D HUD rendering
+    Gdiplus::GdiplusStartupInput gdip_in{};
+    ULONG_PTR gdip_tok = 0;
+    Gdiplus::GdiplusStartup(&gdip_tok, &gdip_in, nullptr);
 
     if (self_test) {
-        return run_windows_self_test();
+        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        DWORD ft = hOut ? GetFileType(hOut) : FILE_TYPE_UNKNOWN;
+        if (ft != FILE_TYPE_PIPE && ft != FILE_TYPE_DISK) {
+            if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+                FILE* fp = nullptr;
+                freopen_s(&fp, "CONOUT$", "w", stdout);
+                freopen_s(&fp, "CONOUT$", "w", stderr);
+            }
+        }
+        int rc = run_windows_self_test();
+        std::cout.flush();
+        std::cerr.flush();
+        Gdiplus::GdiplusShutdown(gdip_tok);
+        return rc;
     }
 
-    set_app_id("InstantReplay.WinCpp23");
+    // Single-instance guard: bring existing native window to front if already running
+    HANDLE h_mutex = CreateMutexW(nullptr, TRUE, L"Local\\WindowsInstantReplay_v5_SingleInstance");
+    if (h_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND existing = FindWindowW(L"WIR_NativeDesktopMainWnd", nullptr);
+        if (existing) {
+            ShowWindow(existing, SW_SHOWNORMAL);
+            SetForegroundWindow(existing);
+        }
+        CloseHandle(h_mutex);
+        Gdiplus::GdiplusShutdown(gdip_tok);
+        return 0;
+    }
+
+    set_app_id("InstantReplay.WinCpp23.Desktop");
     auto loaded = load_config(app_paths().config_path);
     nlohmann::json cfg = loaded.cfg;
 
@@ -223,6 +276,23 @@ int main(int argc, char** argv) {
     ReplayEngine engine(cfg);
     engine.focus_provider = [&] { return focus.snapshot(); };
 
+    // Optional synthetic clip seed for CI LBBDSA Dashboard video playback verification
+    if (seed_demo_clip) {
+        nlohmann::json rec_cfg = cfg;
+        rec_cfg["video_encoder"] = "libx264";
+        rec_cfg["preset"] = "ultrafast";
+        rec_cfg["fps"] = 30;
+        rec_cfg["ring_storage"] = "memory";
+        rec_cfg["ring_size_mb"] = 16;
+        rec_cfg["clip_seconds"] = 3;
+        ReplayEngine seeder(rec_cfg);
+        if (seeder.start(true)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+            seeder.save_clip_now(3.0);
+            seeder.stop();
+        }
+    }
+
     NativeClipToast toast;
     engine.on_clip_saved = [&](const std::string& path, double secs) {
         if (cfg.value("notifier_enabled", true)) {
@@ -240,33 +310,32 @@ int main(int argc, char** argv) {
         else engine.start(false);
     });
 
-    UiServer server(cfg, engine, toast);
-    if (!server.start(port)) {
-        log_hub().log("ERROR", "ui", "Failed to start local HTTP UI server");
-        return 1;
-    }
-
-    std::string url = "http://127.0.0.1:" + std::to_string(server.port()) + "/";
-    std::cout << "WIR_READY_URL=" << url << std::endl;
-
-    if (!headless_ui && !cfg.value("start_minimized", false)) {
-#ifdef _WIN32
-        std::wstring arg = L"--app=" + utf8_to_wide(url) + L" --window-size=1280,820";
-        HINSTANCE h = ShellExecuteW(nullptr, L"open", L"msedge.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
-        if (reinterpret_cast<intptr_t>(h) <= 32) {
-            ShellExecuteW(nullptr, L"open", utf8_to_wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        }
-#endif
-    }
-
-    while (!g_quit.load()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    int rc = 0;
+    try {
+        NativeDesktopApp app(cfg, engine, toast, hotkeys);
+        rc = app.run(start_minimized_arg || cfg.value("start_minimized", false));
+    } catch (const std::exception& ex) {
+        log_hub().log("ERROR", "app", std::string("Fatal exception in NativeDesktopApp: ") + ex.what());
+        rc = 2;
+    } catch (...) {
+        log_hub().log("ERROR", "app", "Unknown fatal exception in NativeDesktopApp");
+        rc = 3;
     }
 
     hotkeys.stop();
     engine.stop();
     focus.stop();
-    server.stop();
     log_hub().close();
+    if (h_mutex) CloseHandle(h_mutex);
+    Gdiplus::GdiplusShutdown(gdip_tok);
+    return rc;
+}
+#else
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--self-test") return run_windows_self_test();
+    }
+    std::cout << "Windows Instant Replay v5.0.0 requires Windows to run the native Win32 Desktop UI.\n";
     return 0;
 }
+#endif

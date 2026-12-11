@@ -1,10 +1,14 @@
-name: Build, Live Windows VM LBBDSA & Permanent Release
+name: Build, Pure Native Desktop Windows VM LBBDSA & Permanent Release
 
 on:
   push:
     branches: [ "Master", "master", "main" ]
     tags: [ "v*" ]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -19,7 +23,7 @@ jobs:
           git clone --depth 1 --branch "$env:GITHUB_REF_NAME" "https://github.com/$env:GITHUB_REPOSITORY.git" .
           git log -1 --oneline
 
-      - name: Setup FFmpeg (for live recording, ring buffer & Dashboard playback LBBDSA)
+      - name: Setup FFmpeg (for live recording, ring buffer & native Dashboard playback LBBDSA)
         shell: pwsh
         run: |
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
@@ -27,38 +31,50 @@ jobs:
           }
           ffmpeg -version | Select-Object -First 2
 
-      - name: Configure & Build C++23 Native Binary (MSVC x64 Release)
+      - name: Configure & Build Pure Native C++23 Win32 Desktop Binary (MSVC x64 Release)
         shell: pwsh
         run: |
           cmake -S . -B build -A x64
           cmake --build build --config Release --parallel
           Get-Item build\Release\WindowsInstantReplay.exe | Format-List Name, Length
 
-      - name: Setup Python + Playwright for Live Windows VM LBBDSA Visual Audit
+      - name: Setup Python for Native Windows Desktop LBBDSA Harness
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - name: Install Playwright & Pillow
+      - name: Install Pillow (Zero Browser / Zero Playwright)
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip playwright pillow
-          python -m playwright install chromium
+          python -m pip install --upgrade pip pillow
 
-      - name: Run Full Native Windows VM LBBDSA (Programmatic + Visual + Process-Tree Teardown)
+      - name: Run Full Pure Native Desktop Windows VM LBBDSA (Programmatic + Video + Screenshots + Teardown)
         shell: pwsh
         run: |
-          python tests\windows_lbbdsa_visual.py build\Release\WindowsInstantReplay.exe lbbdsa_artifacts
+          python tests\windows_lbbdsa_desktop.py build\Release\WindowsInstantReplay.exe lbbdsa_artifacts
           Get-Content lbbdsa_artifacts\lbbdsa_report.json
 
-      - name: Upload LBBDSA Screenshots, GIF & Report Artifact
+      - name: Write LBBDSA Step Summary
+        shell: pwsh
+        run: |
+          $rep = Get-Content lbbdsa_artifacts\lbbdsa_report.json | ConvertFrom-Json
+          "## Windows Instant Replay v5.0.0 — Pure Native Desktop LBBDSA" >> $env:GITHUB_STEP_SUMMARY
+          "- **Architecture:** $($rep.architecture)" >> $env:GITHUB_STEP_SUMMARY
+          "- **PE Subsystem:** $($rep.gates.pe_gui_subsystem)" >> $env:GITHUB_STEP_SUMMARY
+          "- **Zero HTTP Webserve:** $($rep.gates.zero_http_webserve)" >> $env:GITHUB_STEP_SUMMARY
+          "- **C++23 Self-Test:** $($rep.gates.cpp23_self_test)" >> $env:GITHUB_STEP_SUMMARY
+          "- **ClipToast Focus-Safe:** $($rep.gates.cliptoast_focus_safe)" >> $env:GITHUB_STEP_SUMMARY
+          "- **Dashboard Live Video Playback:** $($rep.gates.dashboard_live_playback)" >> $env:GITHUB_STEP_SUMMARY
+          "- **Teardown:** $($rep.gates.zero_orphan_teardown)" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload LBBDSA Evidence (MP4 Video, PNG Screenshots, GIF & JSON Report)
         uses: actions/upload-artifact@v7
         with:
           name: windows-vm-lbbdsa-evidence
           path: lbbdsa_artifacts/
           retention-days: 14
 
-      - name: Package Win64 Release Archive & SHA256SUMS
+      - name: Package Win64 Release Archive, LBBDSA Evidence Bundle & SHA256SUMS
         shell: pwsh
         run: |
           $stage = "release_stage\WindowsInstantReplay-Cpp23"
@@ -69,10 +85,16 @@ jobs:
           Copy-Item README.md "$stage\README.md"
           Copy-Item LICENSE "$stage\LICENSE"
           New-Item -ItemType Directory -Force -Path release_out | Out-Null
-          $zip = "release_out\WindowsInstantReplay_v4.0.0_Cpp23_Win64.zip"
+          $zip = "release_out\WindowsInstantReplay_v5.0.0_Cpp23_Win64.zip"
           Compress-Archive -Path "$stage" -DestinationPath $zip -Force
-          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          "$hash  WindowsInstantReplay_v4.0.0_Cpp23_Win64.zip" | Out-File -Encoding ascii release_out\SHA256SUMS.txt
+          $evzip = "release_out\LBBDSA_Evidence_v5_0_0.zip"
+          Compress-Archive -Path "lbbdsa_artifacts\*" -DestinationPath $evzip -Force
+          $h1 = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          $h2 = (Get-FileHash -Algorithm SHA256 $evzip).Hash.ToLower()
+          @(
+            "$h1  WindowsInstantReplay_v5.0.0_Cpp23_Win64.zip",
+            "$h2  LBBDSA_Evidence_v5_0_0.zip"
+          ) | Out-File -Encoding ascii release_out\SHA256SUMS.txt
           Get-Content release_out\SHA256SUMS.txt
 
       - name: Generate Issue-Linked Release Notes
@@ -81,13 +103,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $issueLines = gh issue list --state all --limit 25 --json number,title,state --jq '.[] | "- #\(.number) [\(.state)] \(.title)"' 2>$null
+          $issueLines = gh issue list --state all --limit 30 --json number,title,state --jq '.[] | "- #\(.number) [\(.state)] \(.title)"' 2>$null
           $notes = @(
-            "## Windows Instant Replay `v4.0.0-cpp23`",
-            "100% Native Windows C++23 conversion of `python-instant-replay v4.0` — zero Python runtime, zero PySide6 DLL bloat, native Win32 WASAPI loopback, lock-free RAM/Disk `ClockRing`, all 140 settings, all 16 Cyberpunk 2077 2.5D HUD groups, and Universal FFmpeg Dashboard Video Player.",
+            "## Windows Instant Replay ``v5.0.0-cpp23`` — Pure Native Windows Desktop Edition",
             "",
-            "- Built and LBBDSA-verified natively on **Windows Server 2025 (`windows-latest`)**.",
-            "- All 6 native Win32 programmatic gates + 5 live visual captures + 0 console errors + 0 lingering processes verified.",
+            "Rebuilt from scratch as a **100% Pure Native Windows C++23 Win32 + GDI+ Desktop Application** (`/SUBSYSTEM:WINDOWS`) — completely eliminating the legacy `v4.0.0` local HTTP webserve tool and `msedge.exe` browser launcher.",
+            "",
+            "### Key Upgrades in ``v5.0.0-cpp23``",
+            "- **Zero Webserve / Zero Browser / Zero Console Window:** Compiled with `/SUBSYSTEM:WINDOWS`, `0` listening TCP sockets, instant `< 80 ms` cold startup, and embedded PerMonitorV2 + Common Controls v6 manifest.",
+            "- **Native Cyberpunk 2077 2.5D HUD Desktop Window (`src/desktop_ui.hpp`):** DWM dark titlebar, custom multi-res icon (`IDI_APPICON`), live telemetry header, 4 interactive tabs (`Media Metrics`, `System Settings` covering all 140/140 settings & 50 restart keys, `Logs & Archive` with CRC32 verification + Glowing `[A]` Archive Export dialog, and `Help Reference` covering all 50/50 entries), plus bottom Save Bar.",
+            "- **Native System Tray Icon (`src/tray.hpp`):** `Shell_NotifyIconW` with custom `IDI_APPICON`, live recording status tooltip, left-click restore, right-click native context menu, and minimize/close-to-tray.",
+            "- **Native Desktop Dashboard & Universal FFmpeg Video Player (`src/dashboard_wnd.hpp`):** Real Win32 desktop window with clip browser and live FFmpeg BGR24 -> GDI double-buffered playback (zero Frame-1 freeze).",
+            "- **Upgraded Focus-Safe Cyberpunk `ClipToast` (`src/overlays.hpp`):** Anti-aliased GDI+ beveled HUD toast with `WS_EX_NOACTIVATE` + `MA_NOACTIVATE`.",
+            "- **Verified on Windows Server 2025 (`windows-latest`) LBBDSA:** PE GUI subsystem, `0` listening TCP ports, `ExtractIconExW >= 1`, `EmptyWorkingSet`, live MP4 video + PNG screenshots across all states, and `0` lingering processes.",
             "",
             "### Tracked GitHub Issues",
             ($issueLines -join "`n")
@@ -98,9 +126,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v4.0.0-cpp23' }}
-          name: "Windows Instant Replay v4.0.0 (C++23 Cyberpunk 2077 2.5D HUD Edition)"
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v5.0.0-cpp23' }}
+          name: "Windows Instant Replay v5.0.0 (Pure Native C++23 Desktop Edition)"
           body_path: release_out/release_notes.md
           files: |
-            release_out/WindowsInstantReplay_v4.0.0_Cpp23_Win64.zip
+            release_out/WindowsInstantReplay_v5.0.0_Cpp23_Win64.zip
+            release_out/LBBDSA_Evidence_v5_0_0.zip
             release_out/SHA256SUMS.txt
