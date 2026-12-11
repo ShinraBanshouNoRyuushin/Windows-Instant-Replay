@@ -652,13 +652,13 @@ class NativeDesktopApp {
                 int ch = cy2 - cy1;
 
                 // Card body
-                g.FillRectangle(&card_br, card.rc.left, cy1, cw, ch);
-                g.FillRectangle(&header_strip, card.rc.left, cy1, cw, 32);
-                g.DrawRectangle(&card_border, card.rc.left, cy1, cw, ch);
+                g.FillRectangle(&card_br, static_cast<INT>(card.rc.left), cy1, cw, ch);
+                g.FillRectangle(&header_strip, static_cast<INT>(card.rc.left), cy1, cw, 32);
+                g.DrawRectangle(&card_border, static_cast<INT>(card.rc.left), cy1, cw, ch);
 
                 // Cyberpunk corner accent bar on card header
                 Gdiplus::SolidBrush acc_bar(colorref_to_gdip(accent_cr, 255));
-                g.FillRectangle(&acc_bar, card.rc.left, cy1, 4, 32);
+                g.FillRectangle(&acc_bar, static_cast<INT>(card.rc.left), cy1, 4, 32);
 
                 g.DrawString(card.title.c_str(), -1, &f_hdr,
                              Gdiplus::PointF(static_cast<float>(card.rc.left + 12), static_cast<float>(cy1 + 7)),
@@ -689,12 +689,12 @@ class NativeDesktopApp {
                         COLORREF swc = parse_hex_colorref(hex, RGB(252, 238, 10));
                         Gdiplus::SolidBrush sbr(colorref_to_gdip(swc, 255));
                         Gdiplus::Pen spen(Gdiplus::Color(255, 240, 245, 255), 1.0f);
-                        g.FillRectangle(&sbr, f.swatch_rc.left, f.swatch_rc.top - sy,
-                                        f.swatch_rc.right - f.swatch_rc.left,
-                                        f.swatch_rc.bottom - f.swatch_rc.top);
-                        g.DrawRectangle(&spen, f.swatch_rc.left, f.swatch_rc.top - sy,
-                                        f.swatch_rc.right - f.swatch_rc.left,
-                                        f.swatch_rc.bottom - f.swatch_rc.top);
+                        g.FillRectangle(&sbr, static_cast<INT>(f.swatch_rc.left), static_cast<INT>(f.swatch_rc.top - sy),
+                                        static_cast<INT>(f.swatch_rc.right - f.swatch_rc.left),
+                                        static_cast<INT>(f.swatch_rc.bottom - f.swatch_rc.top));
+                        g.DrawRectangle(&spen, static_cast<INT>(f.swatch_rc.left), static_cast<INT>(f.swatch_rc.top - sy),
+                                        static_cast<INT>(f.swatch_rc.right - f.swatch_rc.left),
+                                        static_cast<INT>(f.swatch_rc.bottom - f.swatch_rc.top));
                     }
                 }
             }
@@ -799,11 +799,11 @@ class NativeDesktopApp {
                 Gdiplus::Graphics g(hdc);
                 g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
                 Gdiplus::SolidBrush bg(Gdiplus::Color(255, 14, 16, 24));
-                g.FillRectangle(&bg, 0, 0, rc.right, rc.bottom);
+                g.FillRectangle(&bg, 0, 0, static_cast<INT>(rc.right), static_cast<INT>(rc.bottom));
                 Gdiplus::Pen border(Gdiplus::Color(255, 252, 238, 10), 2.0f);
-                g.DrawRectangle(&border, 1, 1, rc.right - 2, rc.bottom - 2);
+                g.DrawRectangle(&border, 1, 1, static_cast<INT>(rc.right - 2), static_cast<INT>(rc.bottom - 2));
                 Gdiplus::SolidBrush hdr(Gdiplus::Color(255, 22, 26, 40));
-                g.FillRectangle(&hdr, 2, 2, rc.right - 4, 42);
+                g.FillRectangle(&hdr, 2, 2, static_cast<INT>(rc.right - 4), 42);
                 Gdiplus::FontFamily ff(L"Segoe UI");
                 Gdiplus::Font ft(&ff, 11.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
                 Gdiplus::Font fs(&ff, 9.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
@@ -1147,12 +1147,12 @@ class NativeDesktopApp {
             // Render Help Reference detail card on Tab 3
             if (active_tab_ == 3) {
                 Gdiplus::SolidBrush cbg(Gdiplus::Color(255, 17, 19, 28));
-                g.FillRectangle(&cbg, help_detail_rc_.left, help_detail_rc_.top,
-                                help_detail_rc_.right - help_detail_rc_.left,
-                                help_detail_rc_.bottom - help_detail_rc_.top);
-                g.DrawRectangle(&cyan_pen, help_detail_rc_.left, help_detail_rc_.top,
-                                help_detail_rc_.right - help_detail_rc_.left,
-                                help_detail_rc_.bottom - help_detail_rc_.top);
+                g.FillRectangle(&cbg, static_cast<INT>(help_detail_rc_.left), static_cast<INT>(help_detail_rc_.top),
+                                static_cast<INT>(help_detail_rc_.right - help_detail_rc_.left),
+                                static_cast<INT>(help_detail_rc_.bottom - help_detail_rc_.top));
+                g.DrawRectangle(&cyan_pen, static_cast<INT>(help_detail_rc_.left), static_cast<INT>(help_detail_rc_.top),
+                                static_cast<INT>(help_detail_rc_.right - help_detail_rc_.left),
+                                static_cast<INT>(help_detail_rc_.bottom - help_detail_rc_.top));
 
                 if (selected_help_ >= 0 && selected_help_ < static_cast<int>(filtered_help_.size())) {
                     const auto& hi = all_help_[filtered_help_[selected_help_]];
@@ -1201,13 +1201,13 @@ class NativeDesktopApp {
                 Gdiplus::Pen pen(colorref_to_gdip(b.border, 255), (b.glow || hov) ? 2.0f : 1.2f);
                 int bw = b.rc.right - b.rc.left;
                 int bh = b.rc.bottom - b.rc.top;
-                g.FillRectangle(&br, b.rc.left, b.rc.top, bw, bh);
-                g.DrawRectangle(&pen, b.rc.left, b.rc.top, bw, bh);
+                g.FillRectangle(&br, static_cast<INT>(b.rc.left), static_cast<INT>(b.rc.top), bw, bh);
+                g.DrawRectangle(&pen, static_cast<INT>(b.rc.left), static_cast<INT>(b.rc.top), bw, bh);
 
                 // Active tab bottom neon underline
                 if (b.id >= BTN_TAB_0 && b.id <= BTN_TAB_3 && (b.id - BTN_TAB_0) == active_tab_) {
                     Gdiplus::SolidBrush ubar(Gdiplus::Color(255, 252, 238, 10));
-                    g.FillRectangle(&ubar, b.rc.left, b.rc.bottom - 3, bw, 3);
+                    g.FillRectangle(&ubar, static_cast<INT>(b.rc.left), static_cast<INT>(b.rc.bottom - 3), bw, 3);
                 }
 
                 Gdiplus::SolidBrush tbr(colorref_to_gdip(b.fg, 255));

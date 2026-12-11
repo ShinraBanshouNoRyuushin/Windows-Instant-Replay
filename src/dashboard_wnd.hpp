@@ -322,20 +322,20 @@ class NativeDashboardWindow {
 
             // Video frame border
             Gdiplus::SolidBrush vbg(Gdiplus::Color(255, 6, 7, 11));
-            g.FillRectangle(&vbg, video_rc_.left, video_rc_.top,
-                            video_rc_.right - video_rc_.left, video_rc_.bottom - video_rc_.top);
-            g.DrawRectangle(&cyan_pen, video_rc_.left - 1, video_rc_.top - 1,
-                            (video_rc_.right - video_rc_.left) + 2, (video_rc_.bottom - video_rc_.top) + 2);
+            g.FillRectangle(&vbg, static_cast<INT>(video_rc_.left), static_cast<INT>(video_rc_.top),
+                            static_cast<INT>(video_rc_.right - video_rc_.left), static_cast<INT>(video_rc_.bottom - video_rc_.top));
+            g.DrawRectangle(&cyan_pen, static_cast<INT>(video_rc_.left - 1), static_cast<INT>(video_rc_.top - 1),
+                            static_cast<INT>((video_rc_.right - video_rc_.left) + 2), static_cast<INT>((video_rc_.bottom - video_rc_.top) + 2));
 
             // Seek bar
             Gdiplus::SolidBrush track_br(Gdiplus::Color(255, 28, 33, 48));
-            g.FillRectangle(&track_br, seek_rc_.left, seek_rc_.top + 3,
-                            seek_rc_.right - seek_rc_.left, 8);
+            g.FillRectangle(&track_br, static_cast<INT>(seek_rc_.left), static_cast<INT>(seek_rc_.top + 3),
+                            static_cast<INT>(seek_rc_.right - seek_rc_.left), 8);
             double frac = (total_sec_ > 0.01) ? std::clamp(cur_sec_ / total_sec_, 0.0, 1.0) : 0.0;
             int fill_w = static_cast<int>((seek_rc_.right - seek_rc_.left) * frac);
             Gdiplus::SolidBrush fill_br(Gdiplus::Color(255, 252, 238, 10));
-            if (fill_w > 0) g.FillRectangle(&fill_br, seek_rc_.left, seek_rc_.top + 3, fill_w, 8);
-            g.FillEllipse(&cyan_br, seek_rc_.left + fill_w - 6, seek_rc_.top + 1, 12, 12);
+            if (fill_w > 0) g.FillRectangle(&fill_br, static_cast<INT>(seek_rc_.left), static_cast<INT>(seek_rc_.top + 3), fill_w, 8);
+            g.FillEllipse(&cyan_br, static_cast<INT>(seek_rc_.left + fill_w - 6), static_cast<INT>(seek_rc_.top + 1), 12, 12);
 
             // Live timestamp & frame badge
             std::string ts = fmt_time(cur_sec_) + " / " + fmt_time(total_sec_) +
