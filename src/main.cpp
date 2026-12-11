@@ -224,12 +224,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     Gdiplus::GdiplusStartup(&gdip_tok, &gdip_in, nullptr);
 
     if (self_test) {
-        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-            FILE* fp = nullptr;
-            freopen_s(&fp, "CONOUT$", "w", stdout);
-            freopen_s(&fp, "CONOUT$", "w", stderr);
+        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        DWORD ft = hOut ? GetFileType(hOut) : FILE_TYPE_UNKNOWN;
+        if (ft != FILE_TYPE_PIPE && ft != FILE_TYPE_DISK) {
+            if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+                FILE* fp = nullptr;
+                freopen_s(&fp, "CONOUT$", "w", stdout);
+                freopen_s(&fp, "CONOUT$", "w", stderr);
+            }
         }
         int rc = run_windows_self_test();
+        std::cout.flush();
+        std::cerr.flush();
         Gdiplus::GdiplusShutdown(gdip_tok);
         return rc;
     }
