@@ -272,11 +272,21 @@ class NativeDesktopApp {
                 HelpItem hi;
                 hi.cat = cat;
                 hi.name = it.key();
-                hi.title = v.value("title", it.key());
-                hi.what = v.value("what", std::string(""));
-                hi.use_case = v.value("use", std::string(""));
-                hi.caveats = v.value("caveats", std::string(""));
-                hi.example = v.value("example", std::string(""));
+                if (v.is_array()) {
+                    hi.title    = (v.size() > 0 && v[0].is_string()) ? v[0].get<std::string>() : it.key();
+                    hi.what     = (v.size() > 1 && v[1].is_string()) ? v[1].get<std::string>() : "";
+                    hi.use_case = (v.size() > 2 && v[2].is_string()) ? v[2].get<std::string>() : "";
+                    hi.caveats  = (v.size() > 3 && v[3].is_string()) ? v[3].get<std::string>() : "";
+                    hi.example  = (v.size() > 4 && v[4].is_string()) ? v[4].get<std::string>() : "";
+                } else if (v.is_object()) {
+                    hi.title    = (v.contains("title") && v["title"].is_string()) ? v["title"].get<std::string>() : it.key();
+                    hi.what     = (v.contains("what") && v["what"].is_string()) ? v["what"].get<std::string>() : "";
+                    hi.use_case = (v.contains("use") && v["use"].is_string()) ? v["use"].get<std::string>() : "";
+                    hi.caveats  = (v.contains("caveats") && v["caveats"].is_string()) ? v["caveats"].get<std::string>() : "";
+                    hi.example  = (v.contains("example") && v["example"].is_string()) ? v["example"].get<std::string>() : "";
+                } else {
+                    hi.title = it.key();
+                }
                 all_help_.push_back(std::move(hi));
             }
         }
@@ -389,7 +399,7 @@ class NativeDesktopApp {
                 w.key = s["key"].get<std::string>();
                 w.type = s.value("type", std::string("str"));
                 w.group = gid;
-                w.label = prettify_key(w.key);
+                w.label = (s.contains("label") && s["label"].is_string() && !s["label"].get<std::string>().empty()) ? s["label"].get<std::string>() : prettify_key(w.key);
                 w.help = s.value("help", std::string(""));
                 w.is_restart = (rkeys.count(w.key) > 0);
                 w.is_color = is_hex_color_key(w.key);

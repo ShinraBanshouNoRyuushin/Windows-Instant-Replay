@@ -310,8 +310,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         else engine.start(false);
     });
 
-    NativeDesktopApp app(cfg, engine, toast, hotkeys);
-    int rc = app.run(start_minimized_arg || cfg.value("start_minimized", false));
+    int rc = 0;
+    try {
+        NativeDesktopApp app(cfg, engine, toast, hotkeys);
+        rc = app.run(start_minimized_arg || cfg.value("start_minimized", false));
+    } catch (const std::exception& ex) {
+        log_hub().log("ERROR", "app", std::string("Fatal exception in NativeDesktopApp: ") + ex.what());
+        rc = 2;
+    } catch (...) {
+        log_hub().log("ERROR", "app", "Unknown fatal exception in NativeDesktopApp");
+        rc = 3;
+    }
 
     hotkeys.stop();
     engine.stop();
