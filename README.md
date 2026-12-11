@@ -1,64 +1,73 @@
-<p align="center">
-  <img src="docs/assets/hero-banner.svg" alt="Windows Instant Replay C++23 Banner" width="100%" />
-</p>
+# Windows Instant Replay (`v5.0.0-cpp23` — Pure Native Windows Desktop Edition)
 
-<p align="center">
-  <img src="https://img.shields.io/badge/C%2B%2B-23-00f0ff?style=for-the-badge&logo=cplusplus" alt="C++23" />
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-fcee0a?style=for-the-badge&logo=windows" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/Build-GitHub%20Actions%20Win2025-ff003c?style=for-the-badge&logo=githubactions" alt="Windows VM CI" />
-  <img src="https://img.shields.io/badge/License-MIT-00f0ff?style=for-the-badge" alt="MIT License" />
-</p>
+[![Build & Native Desktop LBBDSA](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/actions/workflows/ci_build_and_release.yml/badge.svg)](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/actions/workflows/ci_build_and_release.yml)
+[![Release](https://img.shields.io/github/v/release/ShinraBanshouNoRyuushin/Windows-Instant-Replay?color=fcee0a&labelColor=0a0b10)](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-00f0ff?labelColor=0a0b10)](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay)
+[![Architecture](https://img.shields.io/badge/Architecture-Pure%20Native%20Win32%20%2B%20GDI%2B%20C%2B%2B23-00ff9f?labelColor=0a0b10)](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay)
 
-# Windows Instant Replay (`v4.0.0-cpp23`)
+**Windows Instant Replay** is a **100% Pure Native Windows C++23 Desktop Application** (`/SUBSYSTEM:WINDOWS`, `IMAGE_SUBSYSTEM_WINDOWS_GUI`) for continuous low-latency ShadowPlay-style rolling-buffer screen & audio replay capture.
 
-A **100% native Windows C++23** circular-buffer screen and WASAPI loopback audio recorder with a **Cyberpunk 2077 2.5D HUD** control suite, focus-safe overlays, and a Universal FFmpeg Dashboard Video Player — ported 1:1 from `python-instant-replay v4.0` with **zero Python runtime** and **zero PySide6/Qt6 DLL bloat**.
+> **v5.0.0 Architectural Rebuild**: Completely rebuilt from scratch as a standalone native Win32 + GDI+ desktop application with a Cyberpunk 2077 2.5D HUD aesthetic. **Zero local HTTP webserve tool (`0` listening TCP sockets), zero browser launcher (`msedge.exe`), zero console window**, and full custom multi-resolution icon (`IDI_APPICON`) across the executable, titlebar, taskbar, Alt-Tab switcher, native System Tray (`Shell_NotifyIconW`), focus-safe ClipToast, and Dashboard window.
 
-## Perpetual One-Liner Windows Download (PowerShell)
+---
 
-Paste this into **Windows PowerShell** to always download and extract the latest Permanent GitHub Release into `WindowsInstantReplay_Latest`:
+## Live Windows Server 2025 Desktop Verification (`v5.0.0-cpp23`)
 
-```powershell
-$r = Invoke-RestMethod 'https://api.github.com/repos/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/latest'; $a = $r.assets | Where-Object { $_.name -like 'WindowsInstantReplay_*_Win64.zip' } | Select-Object -First 1; $z = Join-Path $env:TEMP $a.name; Invoke-WebRequest -Uri $a.browser_download_url -OutFile $z; Expand-Archive -Path $z -DestinationPath "$PWD\WindowsInstantReplay_Latest" -Force; Remove-Item $z -Force; Write-Host "Ready ($($r.tag_name)): $PWD\WindowsInstantReplay_Latest\WindowsInstantReplay-Cpp23\WindowsInstantReplay.exe" -ForegroundColor Green
-```
+![Cyberpunk 2077 2.5D HUD Navigation Demo](docs/assets/demo_hud_navigation.gif)
 
-## Architecture & 1:1 Python-to-C++23 Parity
-
-| Python v4.0 Module | Native C++23 Module | Key Capabilities Preserved & Upgraded |
-| :--- | :--- | :--- |
-| `pyir_paths.py` | `src/paths.hpp` | Portable exe-adjacent storage + `PYIR_HOME` isolated test mode |
-| `pyir_log.py` | `src/log.hpp` | Dedicated writer thread, rotation, IEEE CRC32 `#CHECKPOINT` verification, 20,000-entry per-level ring buffers, 1:1 parity, Individual/Accumulated Folder & `.zip` exporter |
-| `pyir_settings.py` | `src/settings.hpp` + `src/settings_data.hpp` | All **140 settings**, **50 restart keys**, v4 `pyir_config.json` backward compatibility, validators, per-game profiles |
-| `pyir_win.py` | `src/win_platform.hpp` | Native `GetForegroundWindow`, `SHQueryUserNotificationState` (QUNS), `WS_EX_NOACTIVATE`, `FocusTracker`, `HKCU\...\Run` autostart |
-| `pyir_resources.py` | `src/resources.hpp` | Native `EmptyWorkingSet`, `SetPriorityClass`, `SetProcessAffinityMask`, `NtSetInformationProcess` (low disk I/O), `GlobalMemoryStatusEx`, `GetProcessMemoryInfo`, `nvidia-smi` |
-| `pyir_hotkeys.py` | `src/hotkeys.hpp` | Native `RegisterHotKey` (`MOD_NOREPEAT`) message-loop thread — zero stuck-Alt keyboard hooks |
-| `pyir_ring.py` | `src/ring.hpp` | Native `TsScanner` (PAT/PMT/PTS unwrapping/RAI) + RAM & Disk `ClockRing` (`mpegts`, `matroska`, `mp4`, `nut`) with snapshot pinning |
-| `pyir_ffmpeg.py` | `src/ffmpeg.hpp` | Full container/codec compatibility matrix, sample-rate/channel/bitrate enforcement, manual CLI auto-reversion (`enforce_and_parse_cmdline`), codec self-tester |
-| `pyir_core.py` | `src/audio_wasapi.hpp` + `src/engine.hpp` | Direct COM **WASAPI Loopback** (`IAudioCaptureClient`), FFmpeg recorder, instant clip saving, metadata, clip listing |
-| `pyir_helpdata.py` | `src/helpdata.hpp` | All **50** searchable Video/Audio/Segment/Ring/Capture reference entries |
-| `pyir_gui.py` + `pyir_widgets.py` + `pyir_overlays.py` | `src/overlays.hpp` + `src/ui_assets.hpp` + `src/ui_server.hpp` | Native `WS_EX_NOACTIVATE` Cyberpunk `ClipToast`, Cyberpunk 2077 2.5D HUD (all **16 groups**, dynamic accent/contour/scanlines/chromatic aberration/HUD tilt, Checkbox Log Filter, Glowing `[A]` Export Popup), and Dashboard Universal Video Player |
-
-## Building From Source (Windows x64)
-
-```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release --parallel
-.\build\Release\WindowsInstantReplay.exe --self-test
-```
-
-## License
-
-MIT License — see [LICENSE](LICENSE).
-
-## Live Windows Server 2025 VM Verification & Screenshots
-
-<p align="center">
-  <img src="docs/assets/demo_hud_navigation.gif" alt="Live Windows VM HUD Walkthrough GIF" width="95%" />
-</p>
-
-| Media Metrics (Cyberpunk 2077 2.5D HUD) | System Settings & Win32 RAM Trim (`8.9 MB -> 2.1 MB`) |
+| Media Metrics (54 Settings + Live CLI) | System Settings (86 Settings + Swatches) |
 | :---: | :---: |
 | ![Media Metrics](docs/assets/live_media_metrics.png) | ![System Settings](docs/assets/live_system_settings.png) |
 
-| Logs & Console (Glowing `[A]` Archive Export Popup) | Dashboard Overlay (Universal Video Player at Frame 27) |
+| Logs, CRC32 Integrity & `[A]` Archive Exporter | Help Reference (All 50 Codec/Container Notes) |
 | :---: | :---: |
-| ![Logs and Popups](docs/assets/live_logs_and_popups.png) | ![Dashboard Player](docs/assets/live_dashboard_player.png) |
+| ![Logs and Archive Popup](docs/assets/live_logs_and_popups.png) | ![Help Reference](docs/assets/live_help_drawer.png) |
+
+| Focus-Safe `WS_EX_NOACTIVATE` ClipToast + Taskbar Icon | Native Desktop Dashboard & Universal FFmpeg Player |
+| :---: | :---: |
+| ![Focus-Safe ClipToast](docs/assets/live_clip_toast.png) | ![Dashboard Universal Player](docs/assets/live_dashboard_player.png) |
+
+---
+
+## Core Architecture & Capabilities
+
+- **100% Pure Native Windows Desktop (`/SUBSYSTEM:WINDOWS`)**: Compiled with MSVC C++23 (`std:c++latest`), PerMonitorV2 DPI awareness (`app.manifest`), dark DWM titlebar, and zero HTTP/browser runtime dependencies (`0` listening TCP ports verified in CI).
+- **Dual-Icon Native Integration**: Embedded multi-resolution `IDI_APPICON` (`16px`–`256px`) rendered on the `.exe` binary, window titlebar, Windows Taskbar, Alt-Tab switcher, and native **System Tray (`Shell_NotifyIconW`)** with full right-click context menu (Open HUD, Open Dashboard, Start/Stop Recording, Save Clip, Trim RAM, Exit).
+- **140/140 Setting Schema & 50 Restart-Key Parity**: Complete 1:1 parity with the original 11-group schema (`video`, `audio`, `output`, `system`, `resources`, `notifier`, `dashboard`, `auto`, `logging`, `general`, `paths`), hard container/codec compatibility matrix, and automatic CLI override sanitization.
+- **Native Desktop Dashboard & Universal FFmpeg Player**: Dedicated Win32 + GDI+ Dashboard window with clip browser, seek bar, Play/Pause/Restart controls, and a real-time FFmpeg `bgr24` -> `StretchDIBits` double-buffered decoder (zero Frame-1 freeze; verified live frame progression on Windows Server 2025).
+- **Focus-Safe Beveled Cyberpunk `ClipToast` (`WS_EX_NOACTIVATE` + `MA_NOACTIVATE`)**: Anti-aliased GDI+ beveled toast overlay that never steals foreground focus from exclusive-fullscreen or borderless games.
+- **Per-Level Ring Logging, CRC32 `#CHECKPOINT` Verification & Glowing `[A]` Archive Exporter**: Flood-protected per-level log rings (`TRACE`, `INFO`, `WARNING`, `ERROR`), instant synchronous flush + CRC32 verification, and all 3 archive export modes (Individual Folder, Individual `.ZIP`, Accumulated `.ZIP`).
+- **Windows Resource & Memory Controls**: Native `EmptyWorkingSet` RAM trimming (verified `24.30 MB -> 0.08 MB`), `SetPriorityClass`, `SetProcessAffinityMask`, and `NtSetInformationProcess(ProcessIoPriority)` low disk I/O priority.
+
+---
+
+## Quick Start
+
+1. Download **`WindowsInstantReplay_v5.0.0_Cpp23_Win64.zip`** from the [Latest Release](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/latest) and verify its SHA-256 hash against `SHA256SUMS.txt`.
+2. Extract and run **`WindowsInstantReplay.exe`** (ensure `ffmpeg.exe` & `ffprobe.exe` are in PATH or configured under `System Settings -> FFmpeg location`).
+3. Optional CLI flags:
+   - `--minimized` — launch directly into the Windows System Tray.
+   - `--self-test` — execute the built-in 6-gate native Windows programmatic LBBDSA verification suite.
+
+---
+
+## Building from Source (Windows x64, MSVC C++23)
+
+```powershell
+cmake -S . -B build -A x64
+cmake --build build --config Release --parallel
+.uild\Release\WindowsInstantReplay.exe --self-test
+```
+
+---
+
+## Hardware-Only Caveats (CI VM vs. Physical Windows PC)
+
+GitHub Actions `windows-latest` (Windows Server 2025) runners verify every native Win32, GDI+, PE GUI subsystem, System Tray, focus-safe `ClipToast`, `ClockRing` (all 4 containers), live FFmpeg `testpattern` capture -> clip save -> `ffprobe` playback, Dashboard live frame decoding, CRC32 logging, and zero-orphan teardown gate. Physical GPU hardware encoders (`h264_nvenc` / `hevc_nvenc` / `av1_nvenc` / AMF / QSV), `ddagrab` GPU Desktop Duplication, and physical WASAPI audio output speakers require a physical Windows GPU/audio endpoint.
+
+---
+
+## Version History & Archive
+
+- Current release: **`v5.0.0-cpp23`** (Pure Native Windows C++23 Desktop Edition)
+- Archived versions: see [`old-versions`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions) branch and [`CHANGELOG.md`](CHANGELOG.md).
