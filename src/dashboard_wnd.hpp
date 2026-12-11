@@ -313,12 +313,18 @@ class NativeDashboardWindow {
             Gdiplus::SolidBrush muted_br(Gdiplus::Color(255, 136, 153, 176));
             Gdiplus::SolidBrush white_br(Gdiplus::Color(255, 242, 245, 250));
 
-            g.DrawString(L"INSTANT REPLAY // DASHBOARD & UNIVERSAL PLAYER", -1, &f_title, Gdiplus::PointF(54.0f, 14.0f), &yellow_br);
+            g.DrawString(L"DASHBOARD // UNIVERSAL PLAYER", -1, &f_title, Gdiplus::PointF(54.0f, 14.0f), &yellow_br);
 
             std::wstring clip_info = current_clip_name_.empty()
                 ? L"Select a clip to play via Universal FFmpeg Decoder"
                 : utf8_to_wide(current_clip_name_);
-            g.DrawString(clip_info.c_str(), -1, &f_sub, Gdiplus::PointF(static_cast<float>(video_rc_.left), 18.0f), &cyan_br);
+            Gdiplus::StringFormat sf_clip;
+            sf_clip.SetAlignment(Gdiplus::StringAlignmentFar);
+            sf_clip.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+            sf_clip.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+            g.DrawString(clip_info.c_str(), -1, &f_sub,
+                         Gdiplus::RectF(370.0f, 18.0f, static_cast<float>(std::max(140, w - 386)), 22.0f),
+                         &sf_clip, &cyan_br);
 
             // Video frame border
             Gdiplus::SolidBrush vbg(Gdiplus::Color(255, 6, 7, 11));

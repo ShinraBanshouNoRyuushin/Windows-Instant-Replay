@@ -519,6 +519,28 @@ public:
         }
     }
 
+    void flush_and_checkpoint() {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!fp_) return;
+        while (!pending_.empty()) {
+            LogEntry e = std::move(pending_.front());
+            pending_.pop_front();
+            std::string line = format_entry(e) + "\n";
+            write_raw_locked(line, true, false);
+        }
+        if (opts_.integrity && cp_lines_ > 0) {
+            double now = now_epoch_seconds();
+            char cp_buf[160];
+            std::snprintf(cp_buf, sizeof(cp_buf), "#CHECKPOINT ts=%s lines=%llu crc32=%08x\n",
+                          format_timestamp(now, true).c_str(),
+                          static_cast<unsigned long long>(cp_lines_),
+                          cp_crc_);
+            write_raw_locked(cp_buf, true, true);
+            last_cp_ = now;
+        }
+        std::fflush(fp_);
+    }
+
     void close() {
         if (running_.exchange(false)) {
             cv_.notify_all();

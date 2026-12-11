@@ -819,10 +819,33 @@ class NativeDesktopApp {
                 Gdiplus::Font fs(&ff, 9.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
                 Gdiplus::SolidBrush yel(Gdiplus::Color(255, 252, 238, 10));
                 Gdiplus::SolidBrush cyn(Gdiplus::Color(255, 0, 240, 255));
+                g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+                Gdiplus::Font fr(&ff, 9.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+                Gdiplus::SolidBrush wht(Gdiplus::Color(255, 242, 245, 250));
                 g.DrawString(L"[A] ARCHIVE LOGS EXPORTER", -1, &ft, Gdiplus::PointF(16.0f, 11.0f), &yel);
                 g.DrawString(L"1. Select Log Levels:", -1, &fs, Gdiplus::PointF(18.0f, 56.0f), &cyn);
                 g.DrawString(L"2. Select Export Mode:", -1, &fs, Gdiplus::PointF(18.0f, 120.0f), &cyn);
+                const wchar_t* rlabels[3] = {
+                    L"Individual Files (Uncompressed Folder)",
+                    L"Individual Files (Compressed .ZIP Archive)",
+                    L"Accumulated Single Log (Compressed .ZIP)"
+                };
+                for (int i = 0; i < 3; ++i) {
+                    g.DrawString(rlabels[i], -1, &fr, Gdiplus::PointF(44.0f, static_cast<float>(145 + i * 26)), &wht);
+                }
                 EndPaint(hwnd, &ps);
+                return 0;
+            }
+            case WM_LBUTTONDOWN: {
+                int y = static_cast<short>(HIWORD(lp));
+                for (int i = 0; i < 3; ++i) {
+                    if (y >= 142 + i * 26 && y <= 166 + i * 26) {
+                        for (int j = 0; j < 3; ++j) {
+                            if (self->arch_rad_[j]) SendMessageW(self->arch_rad_[j], BM_SETCHECK, (j == i) ? BST_CHECKED : BST_UNCHECKED, 0);
+                        }
+                        break;
+                    }
+                }
                 return 0;
             }
             case WM_CTLCOLORSTATIC:
@@ -900,17 +923,11 @@ class NativeDesktopApp {
                 SendMessageW(arch_chk_[i], BM_SETCHECK, BST_CHECKED, 0);
                 SetWindowTheme(arch_chk_[i], L"DarkMode_Explorer", nullptr);
             }
-            const wchar_t* mnames[3] = {
-                L"Individual Files (Uncompressed Folder)",
-                L"Individual Files (Compressed .ZIP Archive)",
-                L"Accumulated Single Log (Compressed .ZIP)"
-            };
             for (int i = 0; i < 3; ++i) {
                 DWORD style = WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | (i == 0 ? WS_GROUP : 0);
-                arch_rad_[i] = CreateWindowW(L"BUTTON", mnames[i], style,
-                                             20, 144 + i * 26, 390, 22, archive_dlg_,
+                arch_rad_[i] = CreateWindowW(L"BUTTON", L"", style,
+                                             20, 144 + i * 26, 20, 22, archive_dlg_,
                                              reinterpret_cast<HMENU>(static_cast<intptr_t>(8020 + i)), hi, nullptr);
-                SendMessageW(arch_rad_[i], WM_SETFONT, reinterpret_cast<WPARAM>(font_ui_), TRUE);
                 SetWindowTheme(arch_rad_[i], L"DarkMode_Explorer", nullptr);
             }
             SendMessageW(arch_rad_[1], BM_SETCHECK, BST_CHECKED, 0);
@@ -937,17 +954,17 @@ class NativeDesktopApp {
         main_btns_.clear();
         bool rec = engine_.is_running();
 
-        // Header right-side buttons
+        // Header right-side buttons (compact responsive widths so zero overlap at 880px+)
         int bx = w - 16;
         auto add_hdr_btn = [&](int id, const std::wstring& txt, int bw, COLORREF bg, COLORREF bgh, COLORREF bd, COLORREF fg, bool glow = false) {
             bx -= bw;
             main_btns_.push_back({id, {bx, 18, bx + bw, 56}, txt, bg, bgh, bd, fg, false, glow, true});
-            bx -= 10;
+            bx -= 8;
         };
-        add_hdr_btn(BTN_TRIM_RAM,   L"Trim RAM",  96,  RGB(24, 28, 44),  RGB(38, 46, 68),  RGB(0, 240, 255), RGB(0, 240, 255));
-        add_hdr_btn(BTN_DASHBOARD,  L"Dashboard", 108, RGB(24, 28, 44),  RGB(38, 46, 68),  RGB(0, 240, 255), RGB(242, 245, 250));
-        add_hdr_btn(BTN_SAVE_CLIP,  L"Save Clip", 108, RGB(252, 238, 10),RGB(255, 246, 72),RGB(0, 240, 255), RGB(10, 11, 16), true);
-        add_hdr_btn(BTN_TOGGLE_REC, rec ? L"Stop Rec" : L"Start Rec", 108,
+        add_hdr_btn(BTN_TRIM_RAM,   L"Trim RAM",  84, RGB(24, 28, 44),  RGB(38, 46, 68),  RGB(0, 240, 255), RGB(0, 240, 255));
+        add_hdr_btn(BTN_DASHBOARD,  L"Dashboard", 94, RGB(24, 28, 44),  RGB(38, 46, 68),  RGB(0, 240, 255), RGB(242, 245, 250));
+        add_hdr_btn(BTN_SAVE_CLIP,  L"Save Clip", 92, RGB(252, 238, 10),RGB(255, 246, 72),RGB(0, 240, 255), RGB(10, 11, 16), true);
+        add_hdr_btn(BTN_TOGGLE_REC, rec ? L"Stop Rec" : L"Start Rec", 92,
                     rec ? RGB(176, 22, 54) : RGB(0, 168, 198),
                     rec ? RGB(214, 30, 68) : RGB(0, 214, 240),
                     rec ? RGB(255, 64, 100) : RGB(0, 240, 255),
@@ -1102,10 +1119,10 @@ class NativeDesktopApp {
             g.FillRectangle(&yellow_br, 0, 0, w, 3);
 
             Gdiplus::FontFamily ff(L"Segoe UI");
-            Gdiplus::Font f_title(&ff, 14.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
-            Gdiplus::Font f_pill(&ff, 8.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+            Gdiplus::Font f_title(&ff, 13.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+            Gdiplus::Font f_pill(&ff, 8.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
             Gdiplus::Font f_tele(&ff, 8.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
-            Gdiplus::Font f_btn(&ff, 9.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+            Gdiplus::Font f_btn(&ff, 9.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
             Gdiplus::Font f_stat(&ff, 9.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
 
             Gdiplus::SolidBrush white_br(Gdiplus::Color(255, 242, 245, 250));
@@ -1114,32 +1131,37 @@ class NativeDesktopApp {
             Gdiplus::SolidBrush ok_br(Gdiplus::Color(255, 0, 255, 159));
             Gdiplus::SolidBrush err_br(Gdiplus::Color(255, 255, 0, 60));
 
-            g.DrawString(L"WINDOWS INSTANT REPLAY", -1, &f_title, Gdiplus::PointF(62.0f, 12.0f), &white_br);
+            g.DrawString(L"WINDOWS INSTANT REPLAY", -1, &f_title, Gdiplus::PointF(60.0f, 13.0f), &white_br);
 
             // Version pill
             Gdiplus::SolidBrush pill_bg(Gdiplus::Color(255, 22, 34, 48));
-            g.FillRectangle(&pill_bg, 326, 15, 134, 20);
-            g.DrawRectangle(&cyan_pen, 326, 15, 134, 20);
-            g.DrawString(L"v5.0.0 NATIVE C++23", -1, &f_pill, Gdiplus::PointF(333.0f, 18.0f), &cyan_br);
+            g.FillRectangle(&pill_bg, 294, 15, 108, 20);
+            g.DrawRectangle(&cyan_pen, 294, 15, 108, 20);
+            g.DrawString(L"v5.0.0 NATIVE", -1, &f_pill, Gdiplus::PointF(304.0f, 18.0f), &cyan_br);
 
             // Recording status pill
             bool rec = engine_.is_running();
             Gdiplus::SolidBrush st_bg(rec ? Gdiplus::Color(255, 68, 12, 26) : Gdiplus::Color(255, 16, 36, 44));
             Gdiplus::Pen st_pen(rec ? Gdiplus::Color(255, 255, 0, 60) : Gdiplus::Color(255, 0, 255, 159), 1.2f);
-            g.FillRectangle(&st_bg, 470, 15, 114, 20);
-            g.DrawRectangle(&st_pen, 470, 15, 114, 20);
-            g.DrawString(rec ? L"● RECORDING" : L"● STANDBY", -1, &f_pill, Gdiplus::PointF(480.0f, 18.0f), rec ? &err_br : &ok_br);
+            g.FillRectangle(&st_bg, 410, 15, 106, 20);
+            g.DrawRectangle(&st_pen, 410, 15, 106, 20);
+            g.DrawString(rec ? L"● RECORDING" : L"● STANDBY", -1, &f_pill, Gdiplus::PointF(420.0f, 18.0f), rec ? &err_br : &ok_br);
 
-            // Live telemetry line
+            // Live telemetry line (clipped before right-side action buttons)
             auto st = engine_.status_json();
             double rss = process_rss_mb(0);
             uint64_t fram = free_ram_mb();
             char tbuf[256];
-            std::snprintf(tbuf, sizeof(tbuf), "FPS: %.1f  |  Buffer: %.1fs / %ds  |  App RAM: %.1f MB  |  Free RAM: %llu MB  |  Native Desktop (0 HTTP)",
+            std::snprintf(tbuf, sizeof(tbuf), "FPS: %.1f  |  Buf: %.1fs / %ds  |  RAM: %.1f MB  |  Free: %llu MB  |  0 HTTP",
                           st.value("fps", 0.0), st.value("buffer_seconds", 0.0),
                           cfg_.value("buffer_seconds", 300), rss,
                           static_cast<unsigned long long>(fram));
-            g.DrawString(utf8_to_wide(tbuf).c_str(), -1, &f_tele, Gdiplus::PointF(62.0f, 44.0f), &muted_br);
+            Gdiplus::StringFormat sf_tele;
+            sf_tele.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+            sf_tele.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+            g.DrawString(utf8_to_wide(tbuf).c_str(), -1, &f_tele,
+                         Gdiplus::RectF(60.0f, 44.0f, static_cast<float>(std::max(200, w - 472)), 20.0f),
+                         &sf_tele, &muted_br);
 
             // Tab bar background
             Gdiplus::SolidBrush tb_bg(Gdiplus::Color(255, 12, 14, 20));
@@ -1325,6 +1347,7 @@ class NativeDesktopApp {
                 break;
             }
             case BTN_LOG_VERIFY: {
+                log_hub().flush_and_checkpoint();
                 auto rep = verify_log_file(log_hub().log_path());
                 char buf[160];
                 std::snprintf(buf, sizeof(buf), "CRC32 Integrity %s: %llu lines, %llu checkpoint(s), %llu failure(s)",
