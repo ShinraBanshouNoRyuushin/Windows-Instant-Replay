@@ -1,21 +1,10 @@
-# `Windows-Instant-Replay` — Archived Versions & Live Interactive Diff Index
+# Archived Versions — Windows Instant Replay
 
-This orphan branch (`old-versions`) stores clean, source-only snapshots of every prior version in discrete `<version>/` folders, while [`Master`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/Master) projects **only the latest version** (`v4.0.0-cpp23`).
+This branch preserves complete historical snapshots of superseded major releases for auditability and rollback reference.
 
-Every archived version is also anchored chronologically on [`version-timeline`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/version-timeline) via `history/<version>` tags (ending at `history/latest`), enabling **1-click native GitHub side-by-side diffs** both step-by-step and against the latest release.
+| Archived Version | Date | Architecture | Notes |
+| :--- | :--- | :--- | :--- |
+| [`v4.0.0-cpp23/`](./v4.0.0-cpp23/) | 2026-12-08 | C++23 Local HTTP Webserve (`UiServer` + `msedge --app`) | Superseded by `v5.0.0-cpp23` Pure Native Win32 + GDI+ Desktop Edition |
 
-## Version Comparison Matrix (`8` Archived Versions -> `v4.0.0-cpp23`)
-
-| Version | Browse Source | Diff vs. Previous | Diff vs. Latest | Delta vs. Latest |
-| :--- | :--- | :--- | :--- | :--- |
-| `python-v2` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions/python-v2) | — *(baseline)* | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v2..history/latest) | `45` files (`+30913` / `-4903`) |
-| `python-v3` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions/python-v3) | [vs `python-v2`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v2..history/python-v3) (`11`f, `+2208`/`-101`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v3..history/latest) | `51` files (`+30913` / `-7010`) |
-| `python-v3.1` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions/python-v3.1) | [vs `python-v3`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v3..history/python-v3.1) (`18`f, `+2496`/`-180`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v3.1..history/latest) | `60` files (`+30913` / `-9326`) |
-| `python-v3.2` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions/python-v3.2) | [vs `python-v3.1`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v3.1..history/python-v3.2) (`14`f, `+1809`/`-409`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v3.2..history/latest) | `63` files (`+30913` / `-10726`) |
-| `python-v4.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions/python-v4.0) | [vs `python-v3.2`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v3.2..history/python-v4.0) (`16`f, `+1200`/`-223`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v4.0..history/latest) | `62` files (`+30913` / `-11703`) |
-| `python-v4.0-final` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions/python-v4.0-final) | [vs `python-v4.0`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v4.0..history/python-v4.0-final) (`12`f, `+2570`/`-892`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v4.0-final..history/latest) | `60` files (`+30913` / `-13381`) |
-| `python-v4.1` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions/python-v4.1) | [vs `python-v4.0-final`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v4.0-final..history/python-v4.1) (`7`f, `+684`/`-523`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v4.1..history/latest) | `64` files (`+30913` / `-13542`) |
-| `python-v4.2` | [Browse](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions/python-v4.2) | [vs `python-v4.1`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v4.1..history/python-v4.2) (`6`f, `+471`/`-263`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/python-v4.2..history/latest) | `63` files (`+30913` / `-13750`) |
-
----
-*Managed automatically under the Control Division Hybrid Version-Timeline Standard (`old-versions` + `version-timeline` + `history/<ver>` tags).*
+- **Current Active Release**: [`v5.0.0-cpp23`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/tag/v5.0.0-cpp23) on `Master`
+- **Chronological Diff**: [`history/v4.0.0-cpp23...history/v5.0.0-cpp23`](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/compare/history/v4.0.0-cpp23...history/v5.0.0-cpp23)

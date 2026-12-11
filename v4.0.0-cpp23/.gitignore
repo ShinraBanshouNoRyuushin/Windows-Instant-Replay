@@ -1,0 +1,20 @@
+build/
+release_stage/
+release_out/
+lbbdsa_artifacts/
+*.log
+*.lock
+pyir_config.json
+clips_meta.json
+pyir_ffmpeg_cache.json
+essentials/
+thumbnails/
+Instant Replay/
+Log Exports/
+__pycache__/
+*.pyc
+github_token*.json
+token.json
+vault_config.json
+rclone.conf
+.env
