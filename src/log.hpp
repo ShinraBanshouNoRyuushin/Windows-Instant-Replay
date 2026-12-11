@@ -525,18 +525,18 @@ public:
         while (!pending_.empty()) {
             LogEntry e = std::move(pending_.front());
             pending_.pop_front();
-            std::string line = format_entry(e) + "\n";
-            write_raw_locked(line, true, false);
+            std::string raw = format_disk_line(e);
+            write_raw_locked(raw, false, false);
         }
         if (opts_.integrity && cp_lines_ > 0) {
             double now = now_epoch_seconds();
-            char cp_buf[160];
-            std::snprintf(cp_buf, sizeof(cp_buf), "#CHECKPOINT ts=%s lines=%llu crc32=%08x\n",
+            char cp_buf[160]{};
+            std::snprintf(cp_buf, sizeof(cp_buf), "%s | INFO    | log      | log-writer     | #CHECKPOINT lines=%llu crc32=%08x\n",
                           format_timestamp(now, true).c_str(),
                           static_cast<unsigned long long>(cp_lines_),
                           cp_crc_);
-            write_raw_locked(cp_buf, true, true);
             last_cp_ = now;
+            write_raw_locked(cp_buf, true, true);
         }
         std::fflush(fp_);
     }
