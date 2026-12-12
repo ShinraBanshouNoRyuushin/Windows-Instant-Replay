@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/hero-banner.svg" alt="Windows Instant Replay" width="100%" />
+  <img src="docs/assets/hero-banner.webp" alt="Windows Instant Replay" width="100%" />
   <br /><br />
   <a href="https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/latest"><img src="https://img.shields.io/github/v/release/ShinraBanshouNoRyuushin/Windows-Instant-Replay?style=flat-square&color=FF2E63" alt="Release" /></a>
   <a href="https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/actions"><img src="https://img.shields.io/github/actions/workflow/status/ShinraBanshouNoRyuushin/Windows-Instant-Replay/ci.yml?branch=Master&style=flat-square" alt="CI" /></a>
