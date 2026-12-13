@@ -1,6 +1,6 @@
 #pragma once
 /**
- * Pure Native Slint 1.19.1 + C++23 Desktop Host for Windows Instant Replay v9.0.0-cpp23.
+ * Pure Native Slint 1.19.1 + C++23 Desktop Host for Windows Instant Replay v9.1.0-cpp23.
  *
  * - ZERO WebView2, ZERO Chromium/Edge subprocesses, ZERO HTTP ports (0 listening sockets)
  * - 100% 1:1 Graphical, Setting (140/140), Group (17/17), Dropdown, '?' Popover, Help Drawer (50/50),
@@ -30,6 +30,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <commdlg.h>
 #include <dwmapi.h>
 #include <objbase.h>
 #include <shellapi.h>
@@ -64,6 +65,9 @@ inline constexpr UINT WM_WIR_SAVE_CLIP       = WM_APP + 56;
 inline constexpr UINT WM_WIR_OPEN_FIELD_HELP = WM_APP + 57; // wParam: 0=video_encoder, 1=fps, 2=close
 inline constexpr UINT WM_WIR_OPEN_DROPDOWN   = WM_APP + 58; // wParam: 0=video_encoder, 1=fps, 2=close
 inline constexpr UINT WM_WIR_RESTORE_MAIN    = WM_APP + 59;
+inline constexpr UINT WM_WIR_SCROLL_TAB      = WM_APP + 60; // wParam: 0=top, 1=bottom
+inline constexpr UINT WM_WIR_OPEN_LOG_MENU   = WM_APP + 61; // wParam: 0=close, 1=export, 2=filter
+inline constexpr UINT WM_WIR_OPEN_PROFILES   = WM_APP + 62; // wParam: 0=close, 1=open
 
 namespace slint_detail {
 
@@ -266,6 +270,99 @@ class SlintDesktopApp {
     bool log_cleared_ = false;
     uint64_t cleared_before_seq_ = 0;
 
+
+    static std::string pick_color_win32(const std::string& cur_hex) {
+        static COLORREF custom_colors[16] = {
+            RGB(0,240,255), RGB(252,238,10), RGB(255,0,60), RGB(53,105,220),
+            RGB(142,160,188), RGB(38,43,56), RGB(17,19,28), RGB(255,255,255)
+        };
+        COLORREF init_c = RGB(0, 240, 255);
+        if (cur_hex.size() == 7 && cur_hex[0] == '#') {
+            auto c = slint_detail::parse_hex_color(cur_hex);
+            init_c = RGB(c.red(), c.green(), c.blue());
+        }
+        CHOOSECOLORW cc{};
+        cc.lStructSize = sizeof(cc);
+        cc.lpCustColors = custom_colors;
+        cc.rgbResult = init_c;
+        cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+        if (ChooseColorW(&cc)) {
+            char buf[16]{};
+            std::snprintf(buf, sizeof(buf), "#%02x%02x%02x",
+                          GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
+            return std::string(buf);
+        }
+        return {};
+    }
+
+    void refresh_profiles_modal() {
+        std::vector<ProcessProfileItem> items;
+        if (draft_cfg_.contains("process_profiles") && draft_cfg_["process_profiles"].is_object()) {
+            for (auto it = draft_cfg_["process_profiles"].begin(); it != draft_cfg_["process_profiles"].end(); ++it) {
+                if (!it.value().is_object()) continue;
+                const auto& o = it.value();
+                ProcessProfileItem pi{};
+                pi.exe_name = slint_detail::sstr(it.key());
+                pi.buffer_s = slint_detail::sstr(std::to_string(o.value("buffer_seconds", 300)));
+                pi.clip_s = slint_detail::sstr(std::to_string(o.value("clip_seconds", 60)));
+                pi.auto_record = o.value("auto_record", true);
+                std::string acc = o.value("accent_color", std::string("#00f0ff"));
+                pi.accent_hex = slint_detail::sstr(acc);
+                pi.accent_color = slint_detail::parse_hex_color(acc);
+                items.push_back(std::move(pi));
+            }
+        }
+        ui_->set_profile_items(std::make_shared<slint::VectorModel<ProcessProfileItem>>(std::move(items)));
+    }
+
+    void capture_hotkey_async(const std::string& key) {
+        ui_->set_banner_kind(slint_detail::sstr("warn"));
+        ui_->set_banner_text(slint_detail::sstr("Press your desired hotkey combination for '" + key + "' within 5 seconds..."));
+        std::thread([this, key, weak = slint::ComponentWeakHandle<MainWindow>(ui_)] {
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            std::string captured;
+            while (std::chrono::steady_clock::now() < deadline && !stop_bg_.load()) {
+                bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                bool alt  = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+                bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                int found_vk = 0;
+                for (int vk = VK_F1; vk <= VK_F12; ++vk) {
+                    if (GetAsyncKeyState(vk) & 0x8000) { found_vk = vk; break; }
+                }
+                if (!found_vk) {
+                    for (int vk = 'A'; vk <= 'Z'; ++vk) {
+                        if ((ctrl || alt) && (GetAsyncKeyState(vk) & 0x8000)) { found_vk = vk; break; }
+                    }
+                }
+                if (found_vk) {
+                    std::string combo;
+                    if (ctrl) combo += "ctrl+";
+                    if (alt) combo += "alt+";
+                    if (shift) combo += "shift+";
+                    if (found_vk >= VK_F1 && found_vk <= VK_F12) combo += "f" + std::to_string(found_vk - VK_F1 + 1);
+                    else combo += static_cast<char>(std::tolower(found_vk));
+                    captured = combo;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            slint::invoke_from_event_loop([this, weak, key, captured] {
+                if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
+                    if (!captured.empty()) {
+                        update_draft_value(key, captured);
+                        refresh_all_forms();
+                        ui->set_banner_kind(slint_detail::sstr("info"));
+                        ui->set_banner_text(slint_detail::sstr("Captured hotkey '" + captured + "' for " + key + " — click Save settings to apply."));
+                    } else {
+                        ui->set_banner_kind(slint_detail::sstr("warn"));
+                        ui->set_banner_text(slint_detail::sstr("Hotkey capture timed out (no key pressed)."));
+                    }
+                }
+            });
+        }).detach();
+    }
+
     static std::string browse_for_folder(HWND owner, const std::string& title) {
         std::string out;
         BROWSEINFOW bi{};
@@ -364,6 +461,13 @@ class SlintDesktopApp {
         } else if (key == "audio_device") {
             item.kind = slint_detail::sstr("combo");
             item.has_choices = true;
+        } else if (key == "process_profiles") {
+            item.kind = slint_detail::sstr("profiles");
+            if (cur.is_object() && !cur.empty()) {
+                item.value = slint_detail::sstr(std::to_string(cur.size()) + " profile(s) configured");
+            } else {
+                item.value = slint_detail::sstr("{}");
+            }
         } else if (key == "hotkey" || key == "toggle_hotkey" || key == "dashboard_hotkey") {
             item.kind = slint_detail::sstr("hotkey");
         } else if (key == "work_dir" || key == "segment_dir" || key == "clip_dir" || key == "ffmpeg_dir") {
@@ -669,7 +773,7 @@ class SlintDesktopApp {
     }
 
     void style_slint_win32_window() {
-        HWND hwnd = FindWindowW(nullptr, L"Windows Instant Replay 9.0.0-cpp23");
+        HWND hwnd = FindWindowW(nullptr, L"Windows Instant Replay 9.1.0-cpp23");
         if (!hwnd) return;
         if (icon_big_) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon_big_));
         if (icon_sm_) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon_sm_));
@@ -689,7 +793,7 @@ class SlintDesktopApp {
         if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
         if (msg == self->wm_taskbar_created_ && self->wm_taskbar_created_ != 0) {
-            self->tray_.create(hwnd, L"Windows Instant Replay v9.0.0-cpp23");
+            self->tray_.create(hwnd, L"Windows Instant Replay v9.1.0-cpp23");
             return 0;
         }
         if (msg == WM_WTSSESSION_CHANGE) {
@@ -787,6 +891,39 @@ class SlintDesktopApp {
             });
             return 0;
         }
+        if (msg == WM_WIR_SCROLL_TAB) {
+            bool bottom = (wp != 0);
+            slint::invoke_from_event_loop([weak = slint::ComponentWeakHandle<MainWindow>(self->ui_), bottom] {
+                if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
+                    int tab = ui->get_active_tab();
+                    if (tab == 0) ui->set_media_scroll_y(bottom ? -1200.0f : 0.0f);
+                    else if (tab == 1) ui->set_sys_scroll_y(bottom ? -1600.0f : 0.0f);
+                }
+            });
+            return 0;
+        }
+        if (msg == WM_WIR_OPEN_LOG_MENU) {
+            int which = static_cast<int>(wp);
+            slint::invoke_from_event_loop([weak = slint::ComponentWeakHandle<MainWindow>(self->ui_), which] {
+                if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
+                    ui->set_log_export_popup_open(which == 1);
+                    ui->set_log_filter_popup_open(which == 2);
+                }
+            });
+            return 0;
+        }
+        if (msg == WM_WIR_OPEN_PROFILES) {
+            bool open = (wp != 0);
+            slint::invoke_from_event_loop([self, weak = slint::ComponentWeakHandle<MainWindow>(self->ui_), open] {
+                if (auto opt = weak.lock()) {
+                    if (open) self->refresh_profiles_modal();
+                    (*opt)->set_profiles_modal_open(open);
+                }
+            });
+            return 0;
+        }
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
@@ -805,7 +942,7 @@ class SlintDesktopApp {
                                            WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, this);
             if (helper_hwnd_) {
                 WTSRegisterSessionNotification(helper_hwnd_, NOTIFY_FOR_THIS_SESSION);
-                tray_.create(helper_hwnd_, L"Windows Instant Replay v9.0.0-cpp23");
+                tray_.create(helper_hwnd_, L"Windows Instant Replay v9.1.0-cpp23");
             }
 
             MSG msg{};
@@ -825,6 +962,91 @@ class SlintDesktopApp {
     }
 
     void wire_callbacks() {
+
+        ui_->on_menu_action([this](slint::SharedString act) {
+            std::string a = slint_detail::to_std(act);
+            if (a == "open_tool_folder") {
+                ShellExecuteW(nullptr, L"open", app_paths().app_dir.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            } else if (a == "open_clips_folder") {
+                std::filesystem::path cp = cfg_.value("clip_dir", app_paths().clip_dir.string());
+                std::error_code ec; std::filesystem::create_directories(cp, ec);
+                ShellExecuteW(nullptr, L"open", cp.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            } else if (a == "quit") {
+                slint::quit_event_loop();
+            } else if (a == "open_dashboard") {
+                if (helper_hwnd_) PostMessageW(helper_hwnd_, WM_WIR_OPEN_DASH, 0, 0);
+            } else if (a == "selftest" || a == "test_all_codecs" || a == "verify_logs") {
+                ui_->invoke_group_action(slint_detail::sstr(a));
+            } else if (a.rfind("help_", 0) == 0) {
+                std::string cat = a.substr(5);
+                if (cat == "fullscreen") {
+                    ui_->set_banner_kind(slint_detail::sstr("info"));
+                    ui_->set_banner_text(slint_detail::sstr("Fullscreen games: Use Borderless Windowed for DXGI capture. Both overlays use WS_EX_NOACTIVATE so they never steal focus."));
+                } else {
+                    ui_->set_help_category(slint_detail::sstr(cat));
+                    ui_->set_help_search(slint_detail::sstr(""));
+                    refresh_help_drawer(cat, "");
+                    ui_->set_help_drawer_open(true);
+                }
+            } else if (a == "copy_diagnostics") {
+                ui_->invoke_log_copy_diagnostics();
+            } else if (a == "save_diagnostics_zip") {
+                ui_->invoke_log_save_diagnostics_zip();
+            } else if (a == "about") {
+                ui_->set_banner_kind(slint_detail::sstr("info"));
+                ui_->set_banner_text(slint_detail::sstr("Windows Instant Replay v9.1.0-cpp23 — Pure Native Slint 1.19.1 + C++23 + Embedded libav* 9.1 (0 WebView2, 0 HTTP, 140/140 settings)."));
+            }
+        });
+
+        ui_->on_pick_color([this](slint::SharedString k) {
+            std::string key = slint_detail::to_std(k);
+            std::string cur = draft_cfg_.contains(key) ? slint_detail::json_val_to_str(draft_cfg_[key]) : "#00f0ff";
+            std::string picked = pick_color_win32(cur);
+            if (!picked.empty()) {
+                update_draft_value(key, picked);
+                refresh_all_forms();
+            }
+        });
+
+        ui_->on_capture_hotkey([this](slint::SharedString k) {
+            capture_hotkey_async(slint_detail::to_std(k));
+        });
+
+        ui_->on_open_profiles_editor([this] {
+            refresh_profiles_modal();
+            ui_->set_profiles_modal_open(true);
+        });
+
+        ui_->on_profile_add([this](slint::SharedString exe, slint::SharedString buf, slint::SharedString clip, bool auto_rec, slint::SharedString acc) {
+            std::string nm = slint_detail::to_std(exe);
+            if (nm.empty()) return;
+            if (!draft_cfg_.contains("process_profiles") || !draft_cfg_["process_profiles"].is_object()) {
+                draft_cfg_["process_profiles"] = nlohmann::json::object();
+            }
+            int bs = 300, cs = 60;
+            try { bs = std::stoi(slint_detail::to_std(buf)); } catch (...) {}
+            try { cs = std::stoi(slint_detail::to_std(clip)); } catch (...) {}
+            std::string ac = slint_detail::to_std(acc);
+            if (ac.size() != 7 || ac[0] != '#') ac = "#00f0ff";
+            draft_cfg_["process_profiles"][nm] = {
+                {"buffer_seconds", bs},
+                {"clip_seconds", cs},
+                {"auto_record", auto_rec},
+                {"accent_color", ac}
+            };
+            refresh_profiles_modal();
+            refresh_all_forms();
+        });
+
+        ui_->on_profile_remove([this](slint::SharedString exe) {
+            std::string nm = slint_detail::to_std(exe);
+            if (draft_cfg_.contains("process_profiles") && draft_cfg_["process_profiles"].is_object()) {
+                draft_cfg_["process_profiles"].erase(nm);
+            }
+            refresh_profiles_modal();
+            refresh_all_forms();
+        });
+
         ui_->on_toggle_recording([this] {
             std::thread([this] { toggle_recording_impl(); }).detach();
         });
@@ -1047,7 +1269,7 @@ class SlintDesktopApp {
                 : ("Log Integrity FAILED (" + std::to_string(rep.checkpoint_failures) + " mismatches)")));
         });
         ui_->on_log_copy_diagnostics([this] {
-            nlohmann::json d = {{"app", "Windows Instant Replay v9.0.0-cpp23 (Slint)"}, {"log_path", log_hub().log_path().string()}, {"ram_mb", process_rss_mb(0)}, {"free_ram_mb", free_ram_mb()}};
+            nlohmann::json d = {{"app", "Windows Instant Replay v9.1.0-cpp23 (Slint)"}, {"log_path", log_hub().log_path().string()}, {"ram_mb", process_rss_mb(0)}, {"free_ram_mb", free_ram_mb()}};
             copy_to_clipboard(nullptr, d.dump(2));
             ui_->set_banner_kind(slint_detail::sstr("info"));
             ui_->set_banner_text(slint_detail::sstr("Copied diagnostics summary to clipboard."));
@@ -1094,13 +1316,39 @@ class SlintDesktopApp {
                 std::string telem = oss.str();
                 bool do_logs = ((tick++ % 2) == 0);
                 bool do_icon = (tick == 2);
+                std::string disk_txt = "Disk free: -- GB";
+                std::string clips_txt = "Clips: 0";
+                {
+                    std::filesystem::path cdir = app_paths().clip_dir;
+                    ULARGE_INTEGER avail{}, total{}, freeb{};
+                    if (GetDiskFreeSpaceExW(cdir.wstring().c_str(), &avail, &total, &freeb) ||
+                        GetDiskFreeSpaceExW(app_paths().app_dir.wstring().c_str(), &avail, &total, &freeb)) {
+                        double gb = static_cast<double>(avail.QuadPart) / (1024.0 * 1024.0 * 1024.0);
+                        std::ostringstream dss;
+                        dss << "Disk free: " << std::fixed << std::setprecision(1) << gb << " GB";
+                        disk_txt = dss.str();
+                    }
+                    std::error_code ec;
+                    int nclips = 0;
+                    if (std::filesystem::exists(cdir, ec)) {
+                        for (const auto& de : std::filesystem::directory_iterator(cdir, ec)) {
+                            if (de.is_regular_file()) {
+                                auto ext = de.path().extension().string();
+                                if (ext == ".mp4" || ext == ".mkv" || ext == ".mov" || ext == ".webm" || ext == ".ts") ++nclips;
+                            }
+                        }
+                    }
+                    clips_txt = "Clips: " + std::to_string(nclips);
+                }
 
-                slint::invoke_from_event_loop([this, weak = slint::ComponentWeakHandle<MainWindow>(ui_), rec, telem, do_logs, do_icon] {
+                slint::invoke_from_event_loop([this, weak = slint::ComponentWeakHandle<MainWindow>(ui_), rec, telem, disk_txt, clips_txt, do_logs, do_icon] {
                     if (auto opt = weak.lock()) {
-                    auto& ui = *opt;
+                        auto& ui = *opt;
                         ui->set_is_recording(rec);
                         ui->set_status_pill_text(slint_detail::sstr(rec ? "RECORDING" : "OFF"));
                         ui->set_telemetry_text(slint_detail::sstr(telem));
+                        ui->set_status_disk_text(slint_detail::sstr(disk_txt));
+                        ui->set_status_clips_text(slint_detail::sstr(clips_txt));
                         if (do_icon) style_slint_win32_window();
                         if (do_logs && ui->get_active_tab() == 2) refresh_logs_ui();
                     }

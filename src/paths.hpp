@@ -20,7 +20,7 @@
 namespace wir {
 
 inline constexpr const char* APP_NAME = "Instant Replay";
-inline constexpr const char* APP_VERSION = "9.0.0-cpp23";
+inline constexpr const char* APP_VERSION = "9.1.0-cpp23";
 inline constexpr int CONFIG_VERSION = 4;
 inline constexpr int SEGMENT_SECONDS = 5;
 

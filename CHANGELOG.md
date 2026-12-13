@@ -1,3 +1,14 @@
+## [9.1.0-cpp23] — 2026-12-13 (1920x1080 Max-Res ScrollView, Column-Clamping & 100% 1:1 Python Parity Polish)
+### Fixed
+- **Missing Vertical Scrollbars & Cut-Off Lower Groups (#34)**: Replaced conditional direct children inside `ScrollView` with a single unconditional `VerticalLayout` bound via `content-y` and `vertical-scrollbar-policy: always-on`, restoring smooth vertical scrolling to `Buffer and clip output`, `Apply record/save cmd to GUI`, `Folders`, and `Logging`.
+- **1920x1080 System Settings 2-Column Blowout & Loose Scaling (#35)**: Strictly clamped 2-column widths (`(parent.width - 30px) / 2`) with `min-width: 0px` across every `GroupCard` and `FieldRow`; made left labels responsive (`210px` at 1080p) to eliminate label truncation; constrained header action buttons and `"Made with Slint"` pill (`horizontal-stretch: 0; width: 124px`).
+- **Logs & Console Glyphs & Stale Header (#36)**: Replaced unsupported Unicode glyphs (`▾`, `☑`, `☐`) with crisp ASCII (`v`, `[x]`, `[ ]`), wired programmatic Export/Filter Levels popovers, and fixed the stale `v8.0.0-cpp23` header in `src/log.hpp`.
+
+### Added
+- **1:1 Top Menu Bar & Bottom Status Bar (#37)**: Added `File`, `Tools`, and `Help` dropdown menus plus bottom status bar (`FFmpeg: Embedded libav* 9.1` | live `Disk free: XXX.X GB` | live `Clips: N`) matching Python Instant Replay.
+- **Interactive Native Win32 Color Picker, Hotkey Recorder & Process Profiles Editor (#38)**: Clickable color swatches (`ChooseColorW`), interactive `Record` hotkey key-capture buttons, and a structured `Process Profiles & Per-Game Colors` modal editor.
+- **Max-Resolution 1920x1080 Top/Bottom Scroll LBBDSA Gate (#39)**: Upgraded CI LBBDSA harness to switch `windows-latest` to `1920x1080`, test all 3 tabs side-by-side against Python, and enforce `--strict-scroll` (`media_scroll_diff > 1.5`, `system_scroll_diff > 1.5`).
+
 # Changelog
 
 ## v9.0.0-cpp23 — Pure Native Slint 1.19.1 C++23 Cyberpunk 2077 2.5D HUD (Zero WebView2)

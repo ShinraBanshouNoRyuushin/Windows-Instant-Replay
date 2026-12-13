@@ -10,19 +10,27 @@ export component FieldRow inherits Rectangle {
     callback open-codec-help(string);           // category ("video", "audio", "segment", "ring", "capture")
     callback test-codec(string);                // category
     callback browse-path(string);               // key
+    callback pick-color(string);                // key -> native Win32 ChooseColorW
+    callback capture-hotkey(string);            // key -> interactive key-capture
+    callback open-profiles-editor();            // process_profiles modal
 
     height: 32px;
+    min-width: 0px;
     background: transparent;
 
     HorizontalLayout {
         spacing: 6px;
         alignment: stretch;
 
-        // Left label column (fixed width matching QFormLayout)
-        HorizontalLayout {
-            width: 142px;
-            alignment: start;
+        // Left label column: responsive width so 1920x1080 never truncates labels
+        Rectangle {
+            width: root.width > 540px ? 210px : 148px;
+            horizontal-stretch: 0;
+            background: transparent;
             Text {
+                x: 0px;
+                width: parent.width;
+                height: parent.height;
                 text: item.label + ":";
                 color: Theme.text;
                 font-size: 12px;
@@ -32,12 +40,14 @@ export component FieldRow inherits Rectangle {
             }
         }
 
-        // Right control column
+        // Right control column (strict min-width: 0px so no control ever blows out 2-col layout)
         if item.kind == "toggle": HorizontalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             spacing: 8px;
             alignment: start;
             CyberToggle {
+                y: 5px;
                 checked: item.checked;
                 toggled(v) => { root.bool-toggled(item.key, v); }
             }
@@ -47,7 +57,7 @@ export component FieldRow inherits Rectangle {
                 font-size: 11px;
                 vertical-alignment: center;
             }
-            Rectangle { horizontal-stretch: 1; }
+            Rectangle { horizontal-stretch: 1; min-width: 0px; }
             CyberHelpBtn {
                 y: 5px;
                 clicked => { root.open-field-help(item.key); }
@@ -56,22 +66,25 @@ export component FieldRow inherits Rectangle {
 
         if item.kind == "codec": HorizontalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             spacing: 4px;
-            // EditableParamCombo / CodecCombo input + dropdown arrow
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 height: 28px;
                 y: 2px;
                 background: Theme.input-bg;
                 border-color: Theme.border-dim;
                 border-width: 1px;
                 border-radius: 5px;
+                clip: true;
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 2px;
                     spacing: 2px;
                     TextInput {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         text: item.value;
                         color: Theme.text;
                         font-size: 12px;
@@ -83,6 +96,7 @@ export component FieldRow inherits Rectangle {
                         width: 24px;
                         height: 24px;
                         y: 1px;
+                        horizontal-stretch: 0;
                         border-radius: 4px;
                         background: dd-ta1.has-hover ? Theme.btn-hover : #1a2232;
                         Text {
@@ -113,21 +127,25 @@ export component FieldRow inherits Rectangle {
 
         if item.kind == "combo" || item.kind == "select": HorizontalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             spacing: 4px;
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 height: 28px;
                 y: 2px;
                 background: Theme.input-bg;
                 border-color: Theme.border-dim;
                 border-width: 1px;
                 border-radius: 5px;
+                clip: true;
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 2px;
                     spacing: 2px;
                     if item.kind == "combo": TextInput {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         text: item.value;
                         color: Theme.text;
                         font-size: 12px;
@@ -137,6 +155,7 @@ export component FieldRow inherits Rectangle {
                     }
                     if item.kind == "select": Rectangle {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         Text {
                             x: 0px;
                             width: parent.width;
@@ -156,6 +175,7 @@ export component FieldRow inherits Rectangle {
                         width: 24px;
                         height: 24px;
                         y: 1px;
+                        horizontal-stretch: 0;
                         border-radius: 4px;
                         background: dd-ta2.has-hover ? Theme.btn-hover : #1a2232;
                         Text {
@@ -186,58 +206,38 @@ export component FieldRow inherits Rectangle {
 
         if item.kind == "color": HorizontalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             spacing: 6px;
             Rectangle {
-                width: 26px;
+                width: 28px;
                 height: 26px;
                 y: 3px;
+                horizontal-stretch: 0;
                 border-radius: 5px;
                 background: item.swatch-color;
-                border-width: 1px;
-                border-color: Theme.border;
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-                height: 28px;
-                y: 2px;
-                background: Theme.input-bg;
-                border-color: Theme.border-dim;
-                border-width: 1px;
-                border-radius: 5px;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    TextInput {
-                        text: item.value;
-                        color: Theme.text;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        single-line: true;
-                        edited => { root.text-edited(item.key, self.text); }
-                    }
+                border-width: clr-ta.has-hover ? 2px : 1px;
+                border-color: clr-ta.has-hover ? #ffffff : Theme.border;
+                clr-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.pick-color(item.key); }
                 }
             }
-            CyberHelpBtn {
-                y: 5px;
-                clicked => { root.open-field-help(item.key); }
-            }
-        }
-
-        if item.kind == "path": HorizontalLayout {
-            horizontal-stretch: 1;
-            spacing: 4px;
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 height: 28px;
                 y: 2px;
                 background: Theme.input-bg;
                 border-color: Theme.border-dim;
                 border-width: 1px;
                 border-radius: 5px;
+                clip: true;
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
                     TextInput {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         text: item.value;
                         color: Theme.text;
                         font-size: 12px;
@@ -248,7 +248,48 @@ export component FieldRow inherits Rectangle {
                 }
             }
             CyberButton {
-                text: "Browse…";
+                text: "Pick";
+                height: 28px;
+                y: 2px;
+                clicked => { root.pick-color(item.key); }
+            }
+            CyberHelpBtn {
+                y: 5px;
+                clicked => { root.open-field-help(item.key); }
+            }
+        }
+
+        if item.kind == "path": HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 4px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: 28px;
+                y: 2px;
+                background: Theme.input-bg;
+                border-color: Theme.border-dim;
+                border-width: 1px;
+                border-radius: 5px;
+                clip: true;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    TextInput {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: item.value;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => { root.text-edited(item.key, self.text); }
+                    }
+                }
+            }
+            CyberButton {
+                text: "Browse...";
                 height: 28px;
                 y: 2px;
                 clicked => { root.browse-path(item.key); }
@@ -259,25 +300,112 @@ export component FieldRow inherits Rectangle {
             }
         }
 
-        if item.kind != "toggle" && item.kind != "codec" && item.kind != "combo" && item.kind != "select" && item.kind != "color" && item.kind != "path": HorizontalLayout {
+        if item.kind == "hotkey": HorizontalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             spacing: 4px;
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 height: 28px;
                 y: 2px;
                 background: Theme.input-bg;
                 border-color: Theme.border-dim;
                 border-width: 1px;
                 border-radius: 5px;
+                clip: true;
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
                     TextInput {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         text: item.value;
-                        color: item.kind == "hotkey" ? Theme.accent : Theme.text;
+                        color: Theme.accent;
                         font-size: 12px;
-                        font-weight: item.kind == "hotkey" ? 700 : 400;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => { root.text-edited(item.key, self.text); }
+                    }
+                }
+            }
+            CyberButton {
+                text: "Record";
+                height: 28px;
+                y: 2px;
+                clicked => { root.capture-hotkey(item.key); }
+            }
+            CyberHelpBtn {
+                y: 5px;
+                clicked => { root.open-field-help(item.key); }
+            }
+        }
+
+        if item.kind == "profiles": HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 4px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: 28px;
+                y: 2px;
+                background: Theme.input-bg;
+                border-color: Theme.border-dim;
+                border-width: 1px;
+                border-radius: 5px;
+                clip: true;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: item.value == "" || item.value == "{}" ? "No custom process profiles" : item.value;
+                        color: Theme.muted;
+                        font-family: "Consolas";
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+            CyberButton {
+                text: "Edit Profiles";
+                variant: "primary";
+                height: 28px;
+                y: 2px;
+                clicked => { root.open-profiles-editor(); }
+            }
+            CyberHelpBtn {
+                y: 5px;
+                clicked => { root.open-field-help(item.key); }
+            }
+        }
+
+        if item.kind != "toggle" && item.kind != "codec" && item.kind != "combo" && item.kind != "select" && item.kind != "color" && item.kind != "path" && item.kind != "hotkey" && item.kind != "profiles": HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 4px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: 28px;
+                y: 2px;
+                background: Theme.input-bg;
+                border-color: Theme.border-dim;
+                border-width: 1px;
+                border-radius: 5px;
+                clip: true;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    TextInput {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: item.value;
+                        color: Theme.text;
+                        font-size: 12px;
                         vertical-alignment: center;
                         single-line: true;
                         edited => { root.text-edited(item.key, self.text); }

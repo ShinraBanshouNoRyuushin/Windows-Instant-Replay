@@ -1,4 +1,4 @@
-name: Build, Side-by-Side Pixel LBBDSA & Release (v9.0.0 C++23 + Slint 1.19.1)
+name: Build, Side-by-Side Pixel LBBDSA & Release (v9.1.0 C++23 + Slint 1.19.1)
 
 on:
   push:
@@ -67,7 +67,7 @@ jobs:
         run: |
           cmake -S . -B build -A x64
 
-      - name: Build WindowsInstantReplay v9.0.0 (Release)
+      - name: Build WindowsInstantReplay v9.1.0 (Release)
         shell: pwsh
         run: |
           cmake --build build --config Release --parallel
@@ -75,7 +75,7 @@ jobs:
       - name: Package Portable Release ZIP (Zero WebView2, Zero External ffmpeg.exe) + SHA256SUMS
         shell: pwsh
         run: |
-          $stage = "release_stage/WindowsInstantReplay_v9.0.0_Cpp23_Win64"
+          $stage = "release_stage/WindowsInstantReplay_v9.1.0_Cpp23_Win64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "build/Release/WindowsInstantReplay.exe" "$stage/WindowsInstantReplay.exe"
           # Bundle Slint C++ runtime DLL(s) from SDK (lib/ or bin/)
@@ -98,11 +98,11 @@ jobs:
           Copy-Item "LICENSE" "$stage/LICENSE"
           Copy-Item "CHANGELOG.md" "$stage/CHANGELOG.md"
           Get-ChildItem $stage | Format-Table Name, Length -AutoSize
-          Compress-Archive -Path "$stage/*" -DestinationPath "WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip" -Force
-          $zipSize = (Get-Item "WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip").Length
+          Compress-Archive -Path "$stage/*" -DestinationPath "WindowsInstantReplay_v9.1.0_Cpp23_Win64.zip" -Force
+          $zipSize = (Get-Item "WindowsInstantReplay_v9.1.0_Cpp23_Win64.zip").Length
           Write-Host ("Packaged ZIP size: {0:N2} MB ({1} bytes)" -f ($zipSize / 1MB), $zipSize)
-          $hash = (Get-FileHash "WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip" | Out-File -Encoding ascii "SHA256SUMS.txt"
+          $hash = (Get-FileHash "WindowsInstantReplay_v9.1.0_Cpp23_Win64.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  WindowsInstantReplay_v9.1.0_Cpp23_Win64.zip" | Out-File -Encoding ascii "SHA256SUMS.txt"
           Get-Content "SHA256SUMS.txt"
 
       - name: Checkout Original Python Instant Replay Reference (for Side-by-Side Open Comparison)
@@ -125,10 +125,10 @@ jobs:
           $clean = "$env:RUNNER_TEMP\clean_unpack_v9"
           if (Test-Path $clean) { Remove-Item -Recurse -Force $clean }
           New-Item -ItemType Directory -Force -Path $clean | Out-Null
-          Expand-Archive -Path "WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip" -DestinationPath $clean -Force
+          Expand-Archive -Path "WindowsInstantReplay_v9.1.0_Cpp23_Win64.zip" -DestinationPath $clean -Force
           $exe = Join-Path $clean "WindowsInstantReplay.exe"
           $pyir = Join-Path (Get-Location) "pyir_reference\apps\python-instant-replay\pyir_gui.py"
-          python tests/windows_lbbdsa_desktop.py $exe lbbdsa_evidence $pyir
+          python tests/windows_lbbdsa_desktop.py $exe lbbdsa_evidence $pyir --strict-scroll
 
       - name: Upload LBBDSA Evidence Artifact
         if: always()
@@ -137,7 +137,7 @@ jobs:
           name: lbbdsa-v9-evidence
           path: |
             lbbdsa_evidence/
-            WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip
+            WindowsInstantReplay_v9.1.0_Cpp23_Win64.zip
             SHA256SUMS.txt
           retention-days: 14
 
@@ -146,6 +146,6 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip
+            WindowsInstantReplay_v9.1.0_Cpp23_Win64.zip
             SHA256SUMS.txt
           generate_release_notes: true

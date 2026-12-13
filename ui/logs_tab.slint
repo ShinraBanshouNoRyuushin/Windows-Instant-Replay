@@ -52,7 +52,7 @@ export component LogsTab inherits Rectangle {
                 vertical-alignment: center;
             }
             CyberButton {
-                text: "Export Levels ▾";
+                text: "Export Levels v";
                 variant: "primary";
                 clicked => {
                     root.show-filter-popup = false;
@@ -71,7 +71,7 @@ export component LogsTab inherits Rectangle {
                 vertical-alignment: center;
             }
             CyberButton {
-                text: "Filter Levels ▾";
+                text: "Filter Levels v";
                 checked: root.show-filter-popup;
                 clicked => {
                     root.show-export-popup = false;
@@ -80,6 +80,7 @@ export component LogsTab inherits Rectangle {
             }
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 120px;
                 height: 30px;
                 background: Theme.input-bg;
                 border-color: Theme.border-dim;
@@ -99,7 +100,7 @@ export component LogsTab inherits Rectangle {
                 }
                 if root.search-query == "": Text {
                     x: 10px;
-                    text: "Search log text…";
+                    text: "Search log text...";
                     color: Theme.muted;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -130,7 +131,7 @@ export component LogsTab inherits Rectangle {
             CyberButton { text: "Save diagnostics zip"; clicked => { root.save-diagnostics-zip(); } }
         }
 
-        // Inline collapsible Export / Filter drawers (clean zero-overlap layout)
+        // Inline collapsible Export / Filter drawers (crisp ASCII [x]/[ ], zero tofu glyphs)
         if root.show-export-popup: Rectangle {
             background: #161b28;
             border-color: Theme.border;
@@ -138,13 +139,13 @@ export component LogsTab inherits Rectangle {
             border-radius: 8px;
             HorizontalLayout {
                 padding: 10px;
-                spacing: 12px;
+                spacing: 8px;
                 alignment: start;
                 Text { text: "Export Levels:"; color: Theme.accent; font-size: 12px; font-weight: 700; vertical-alignment: center; }
-                CyberButton { text: (root.exp-err ? "☑ " : "☐ ") + "ERROR"; checked: root.exp-err; clicked => { root.exp-err = !root.exp-err; } }
-                CyberButton { text: (root.exp-warn ? "☑ " : "☐ ") + "WARNING"; checked: root.exp-warn; clicked => { root.exp-warn = !root.exp-warn; } }
-                CyberButton { text: (root.exp-info ? "☑ " : "☐ ") + "INFO"; checked: root.exp-info; clicked => { root.exp-info = !root.exp-info; } }
-                CyberButton { text: (root.exp-trace ? "☑ " : "☐ ") + "TRACE"; checked: root.exp-trace; clicked => { root.exp-trace = !root.exp-trace; } }
+                CyberButton { text: (root.exp-err ? "[x] " : "[ ] ") + "ERROR"; checked: root.exp-err; clicked => { root.exp-err = !root.exp-err; } }
+                CyberButton { text: (root.exp-warn ? "[x] " : "[ ] ") + "WARNING"; checked: root.exp-warn; clicked => { root.exp-warn = !root.exp-warn; } }
+                CyberButton { text: (root.exp-info ? "[x] " : "[ ] ") + "INFO"; checked: root.exp-info; clicked => { root.exp-info = !root.exp-info; } }
+                CyberButton { text: (root.exp-trace ? "[x] " : "[ ] ") + "TRACE"; checked: root.exp-trace; clicked => { root.exp-trace = !root.exp-trace; } }
                 CyberButton {
                     text: root.exp-accumulated ? "Mode: Accumulated" : "Mode: Individual";
                     clicked => { root.exp-accumulated = !root.exp-accumulated; }
@@ -167,13 +168,13 @@ export component LogsTab inherits Rectangle {
             border-radius: 8px;
             HorizontalLayout {
                 padding: 10px;
-                spacing: 12px;
+                spacing: 8px;
                 alignment: start;
                 Text { text: "Visible Levels:"; color: Theme.ok; font-size: 12px; font-weight: 700; vertical-alignment: center; }
-                CyberButton { text: (root.filt-err ? "☑ " : "☐ ") + "ERROR"; checked: root.filt-err; clicked => { root.filt-err = !root.filt-err; root.filter-changed(); } }
-                CyberButton { text: (root.filt-warn ? "☑ " : "☐ ") + "WARNING"; checked: root.filt-warn; clicked => { root.filt-warn = !root.filt-warn; root.filter-changed(); } }
-                CyberButton { text: (root.filt-info ? "☑ " : "☐ ") + "INFO"; checked: root.filt-info; clicked => { root.filt-info = !root.filt-info; root.filter-changed(); } }
-                CyberButton { text: (root.filt-trace ? "☑ " : "☐ ") + "TRACE"; checked: root.filt-trace; clicked => { root.filt-trace = !root.filt-trace; root.filter-changed(); } }
+                CyberButton { text: (root.filt-err ? "[x] " : "[ ] ") + "ERROR"; checked: root.filt-err; clicked => { root.filt-err = !root.filt-err; root.filter-changed(); } }
+                CyberButton { text: (root.filt-warn ? "[x] " : "[ ] ") + "WARNING"; checked: root.filt-warn; clicked => { root.filt-warn = !root.filt-warn; root.filter-changed(); } }
+                CyberButton { text: (root.filt-info ? "[x] " : "[ ] ") + "INFO"; checked: root.filt-info; clicked => { root.filt-info = !root.filt-info; root.filter-changed(); } }
+                CyberButton { text: (root.filt-trace ? "[x] " : "[ ] ") + "TRACE"; checked: root.filt-trace; clicked => { root.filt-trace = !root.filt-trace; root.filter-changed(); } }
             }
         }
 
@@ -197,7 +198,7 @@ export component LogsTab inherits Rectangle {
                         padding-right: 8px;
                         spacing: 8px;
                         Text {
-                            width: 155px;
+                            width: 110px;
                             text: line.timestamp;
                             color: #6b7892;
                             font-family: "Consolas";
@@ -214,7 +215,7 @@ export component LogsTab inherits Rectangle {
                             vertical-alignment: center;
                         }
                         Text {
-                            width: 74px;
+                            width: 82px;
                             text: "[" + line.source + "]";
                             color: #7ea8ff;
                             font-family: "Consolas";

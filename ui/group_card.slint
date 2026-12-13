@@ -11,12 +11,17 @@ export component GroupCard inherits Rectangle {
     callback open-codec-help(string);
     callback test-codec(string);
     callback browse-path(string);
+    callback pick-color(string);
+    callback capture-hotkey(string);
+    callback open-profiles-editor();
     callback group-action(string);
 
+    min-width: 0px;
     background: Theme.panel;
     border-color: Theme.border;
     border-width: 1px;
     border-radius: 8px;
+    clip: true;
 
     VerticalLayout {
         padding: 12px;
@@ -29,10 +34,12 @@ export component GroupCard inherits Rectangle {
                 width: 4px;
                 height: 16px;
                 y: 2px;
+                horizontal-stretch: 0;
                 border-radius: 2px;
                 background: Theme.border;
             }
             Text {
+                horizontal-stretch: 1;
                 text: section.title;
                 color: Theme.group-title;
                 font-size: 13px;
@@ -57,10 +64,14 @@ export component GroupCard inherits Rectangle {
             open-codec-help(c) => { root.open-codec-help(c); }
             test-codec(c) => { root.test-codec(c); }
             browse-path(k) => { root.browse-path(k); }
+            pick-color(k) => { root.pick-color(k); }
+            capture-hotkey(k) => { root.capture-hotkey(k); }
+            open-profiles-editor => { root.open-profiles-editor(); }
         }
 
         // Optional info / warning note box
         if section.note-text != "": Rectangle {
+            min-width: 0px;
             background: section.note-kind == "warn" ? Theme.warn-bg : Theme.info-bg;
             border-color: section.note-kind == "warn" ? Theme.warn-border : Theme.info-border;
             border-width: 1px;

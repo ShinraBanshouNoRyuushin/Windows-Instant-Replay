@@ -728,7 +728,7 @@ public:
             int sh = GetSystemMetrics(SM_CYSCREEN);
             int w = std::min(1180, std::max(860, sw - 80));
             int h = std::min(720, std::max(580, sh - 80));
-            hwnd_ = CreateWindowExW(ex, cls, L"Windows Instant Replay v9.0.0 — Clips Dashboard & Universal Player",
+            hwnd_ = CreateWindowExW(ex, cls, L"Windows Instant Replay v9.1.0 — Clips Dashboard & Universal Player",
                                     WS_OVERLAPPEDWINDOW, (sw - w) / 2, (sh - h) / 2, w, h,
                                     nullptr, nullptr, GetModuleHandleW(nullptr), this);
             if (!hwnd_) return;

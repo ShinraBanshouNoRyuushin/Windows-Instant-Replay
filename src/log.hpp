@@ -496,7 +496,7 @@ public:
             running_.store(true);
         }
         writer_ = std::thread(&LogHub::writer_loop, this);
-        log("INFO", "app", "=== Windows Instant Replay v8.0.0-cpp23 log started === | file=" + path_.filename().string() + " | level=" + level_name_);
+        log("INFO", "app", "=== Windows Instant Replay v9.1.0-cpp23 log started === | file=" + path_.filename().string() + " | level=" + level_name_);
         log("TRACE", "io", "opened log file handle: path=" + path_.string() + " max_mb=" + std::to_string(opts_.max_mb) + " fsync_s=" + std::to_string(opts_.fsync_s));
     }
 
@@ -553,7 +553,7 @@ public:
 
     std::string build_diagnostics_text(const nlohmann::json& cfg, const nlohmann::json& status) const {
         std::ostringstream oss;
-        oss << "=== Windows Instant Replay v8.0.0-cpp23 Diagnostics ===\n";
+        oss << "=== Windows Instant Replay v9.1.0-cpp23 Diagnostics ===\n";
         oss << "Timestamp: " << format_timestamp(now_epoch_seconds(), true) << "\n";
         oss << "Log Status: " << status_json().dump(2) << "\n\n";
         oss << "Engine Status: " << status.dump(2) << "\n\n";

@@ -47,7 +47,7 @@ export global Theme {
 export struct FieldItem {
     key: string,
     label: string,
-    kind: string,         // "toggle", "codec", "combo", "select", "color", "path", "hotkey", "text"
+    kind: string,         // "toggle", "codec", "combo", "select", "color", "path", "hotkey", "profiles", "text"
     value: string,
     checked: bool,
     help_text: string,
@@ -93,6 +93,15 @@ export struct LogLineItem {
     level_color: color,
 }
 
+export struct ProcessProfileItem {
+    exe_name: string,
+    buffer_s: string,
+    clip_s: string,
+    auto_record: bool,
+    accent_hex: string,
+    accent_color: color,
+}
+
 export component CyberButton inherits Rectangle {
     in property <string> text;
     in property <string> variant: "default"; // "default", "primary", "danger", "accent"
@@ -101,6 +110,7 @@ export component CyberButton inherits Rectangle {
     callback clicked();
 
     height: 30px;
+    horizontal-stretch: 0;
     border-radius: 6px;
     border-width: 1px;
     background: !enabled ? #1c1f28
@@ -140,10 +150,70 @@ export component CyberButton inherits Rectangle {
     }
 }
 
+export component CyberMenuBtn inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 24px;
+    horizontal-stretch: 0;
+    border-radius: 4px;
+    background: active ? #26314a : (ta.has-hover ? #1d2436 : transparent);
+    border-width: active ? 1px : 0px;
+    border-color: Theme.border;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: active ? Theme.ok : Theme.text;
+            font-size: 12px;
+            font-weight: active ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component CyberMenuItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 4px;
+    background: ta.has-hover ? (danger ? #4a1a24 : #23304a) : transparent;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: start;
+        Text {
+            text: root.text;
+            color: danger ? #ff7a90 : (ta.has-hover ? #ffffff : Theme.text);
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component CyberHelpBtn inherits Rectangle {
     callback clicked();
     width: 22px;
     height: 22px;
+    horizontal-stretch: 0;
     border-radius: 11px;
     border-width: 1px;
     background: ta.pressed ? #2a55b8 : ta.has-hover ? Theme.primary-bg : #2a3144;
@@ -170,6 +240,7 @@ export component CyberToggle inherits Rectangle {
 
     width: 40px;
     height: 22px;
+    horizontal-stretch: 0;
     border-radius: 11px;
     border-width: 1px;
     background: checked ? #0c4b5c : #1d2129;

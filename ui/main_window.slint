@@ -1,11 +1,11 @@
 import { ScrollView, ListView } from "std-widgets.slint";
-import { Theme, GroupSection, DropdownChoice, HelpEntryItem, LogLineItem, CyberButton } from "theme.slint";
+import { Theme, GroupSection, DropdownChoice, HelpEntryItem, LogLineItem, ProcessProfileItem, CyberButton, CyberMenuBtn, CyberMenuItem, CyberToggle } from "theme.slint";
 import { GroupCard } from "group_card.slint";
 import { LogsTab } from "logs_tab.slint";
 import { HelpDrawer } from "help_drawer.slint";
 
 export component MainWindow inherits Window {
-    title: "Windows Instant Replay 9.0.0-cpp23";
+    title: "Windows Instant Replay 9.1.0-cpp23";
     preferred-width: 1280px;
     preferred-height: 820px;
     min-width: 480px;
@@ -17,6 +17,18 @@ export component MainWindow inherits Window {
     in-out property <string> status-pill-text: "OFF";
     in-out property <string> telemetry-text: "Idle • 0.0 FPS • Buffer 0 s • 0.0 Mbps • RAM 18 MB • 0 HTTP";
     in-out property <int> active-tab: 0; // 0=Media Metrics, 1=System Settings, 2=Logs and Console
+
+    // Programmatic scroll positions (always-visible vertical scrollbars + LBBDSA scroll verification)
+    in-out property <length> media-scroll-y: 0px;
+    in-out property <length> sys-scroll-y: 0px;
+
+    // Top Menu Bar active dropdown (0=none, 1=File, 2=Tools, 3=Help)
+    in-out property <int> open-menu-id: 0;
+
+    // Bottom Status Bar (1:1 with Python QStatusBar)
+    in-out property <string> status-ffmpeg-text: "FFmpeg: Embedded libav* 9.1 (in-process, 0 external CLI)";
+    in-out property <string> status-disk-text: "Disk free: -- GB";
+    in-out property <string> status-clips-text: "Clips: 0";
 
     // Data-driven 2-column group sections (100% 1:1 with pyir_gui.py)
     in property <[GroupSection]> media-left-groups;
@@ -48,6 +60,8 @@ export component MainWindow inherits Window {
     in-out property <bool> log-exp-trace: true;
     in-out property <bool> log-exp-accumulated: false;
     in-out property <bool> log-exp-archive-zip: false;
+    in-out property <bool> log-export-popup-open: false;
+    in-out property <bool> log-filter-popup-open: false;
 
     // Help Drawer (50 codec/capture entries)
     in-out property <bool> help-drawer-open: false;
@@ -69,11 +83,21 @@ export component MainWindow inherits Window {
     in-out property <string> field-help-meta: "";
     in-out property <bool> field-help-restart: false;
 
+    // Floating Process Profiles Editor Modal (1:1 with pyir_gui.py process_profiles)
+    in-out property <bool> profiles-modal-open: false;
+    in property <[ProcessProfileItem]> profile-items;
+    in-out property <string> new-prof-exe: "";
+    in-out property <string> new-prof-buf: "300";
+    in-out property <string> new-prof-clip: "60";
+    in-out property <bool> new-prof-auto: true;
+    in-out property <string> new-prof-accent: "#00f0ff";
+
     // Floating Status/Result Banner
     in-out property <string> banner-text: "";
     in-out property <string> banner-kind: "info"; // "info", "warn", "err"
 
     // Callbacks wired to C++23 SlintDesktopApp
+    callback menu-action(string);
     callback toggle-recording();
     callback save-clip-now();
     callback open-dashboard();
@@ -88,6 +112,11 @@ export component MainWindow inherits Window {
     callback codec-open-help(string);
     callback codec-test(string);
     callback browse-path(string);
+    callback pick-color(string);
+    callback capture-hotkey(string);
+    callback open-profiles-editor();
+    callback profile-add(string, string, string, bool, string);
+    callback profile-remove(string);
     callback group-action(string);
     callback apply-cmd-override(string, string);
     callback help-category-changed(string);
@@ -105,8 +134,52 @@ export component MainWindow inherits Window {
     callback log-save-diagnostics-zip();
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 4px;
+        padding-bottom: 6px;
+        spacing: 6px;
+
+        // ============================================================ TOP MENU BAR (1:1 Python QMenuBar)
+        Rectangle {
+            height: 26px;
+            background: #0d1018;
+            border-bottom-left-radius: 6px;
+            border-bottom-right-radius: 6px;
+            border-width: 1px;
+            border-color: #1c2436;
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 8px;
+                spacing: 4px;
+                alignment: start;
+
+                CyberMenuBtn {
+                    text: "File";
+                    active: root.open-menu-id == 1;
+                    clicked => { root.open-menu-id = root.open-menu-id == 1 ? 0 : 1; }
+                }
+                CyberMenuBtn {
+                    text: "Tools";
+                    active: root.open-menu-id == 2;
+                    clicked => { root.open-menu-id = root.open-menu-id == 2 ? 0 : 2; }
+                }
+                CyberMenuBtn {
+                    text: "Help";
+                    active: root.open-menu-id == 3;
+                    clicked => { root.open-menu-id = root.open-menu-id == 3 ? 0 : 3; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: "Pure Native Slint 1.19.1  |  0 WebView2  |  0 HTTP";
+                    color: #5c708f;
+                    font-family: "Consolas";
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+            }
+        }
 
         // ============================================================ HEADER
         Rectangle {
@@ -118,24 +191,25 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding-left: 14px;
                 padding-right: 14px;
-                padding-top: 10px;
-                padding-bottom: 10px;
-                spacing: 6px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 5px;
 
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 8px;
 
                     // Custom Cyberpunk Replay Logo (matching _paint_logo)
                     Rectangle {
-                        width: 30px;
-                        height: 30px;
+                        width: 28px;
+                        height: 28px;
+                        horizontal-stretch: 0;
                         border-radius: 7px;
                         background: @linear-gradient(180deg, #2c3550 0%, #0f121a 100%);
                         border-width: 1px;
                         border-color: Theme.border;
                         Rectangle {
-                            x: 5px;
-                            y: 5px;
+                            x: 4px;
+                            y: 4px;
                             width: 20px;
                             height: 20px;
                             border-radius: 10px;
@@ -144,8 +218,8 @@ export component MainWindow inherits Window {
                             background: transparent;
                         }
                         Rectangle {
-                            x: 11px;
-                            y: 11px;
+                            x: 10px;
+                            y: 10px;
                             width: 8px;
                             height: 8px;
                             border-radius: 4px;
@@ -156,7 +230,7 @@ export component MainWindow inherits Window {
                     Text {
                         text: "Instant Replay";
                         color: #ffffff;
-                        font-size: 19px;
+                        font-size: 18px;
                         font-weight: 800;
                         vertical-alignment: center;
                     }
@@ -165,7 +239,8 @@ export component MainWindow inherits Window {
                     Rectangle {
                         width: 96px;
                         height: 24px;
-                        y: 3px;
+                        y: 2px;
+                        horizontal-stretch: 0;
                         border-radius: 12px;
                         background: root.is-recording ? #3a111c : #1d2129;
                         border-width: 1px;
@@ -192,10 +267,11 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // Architecture Badge
+                    // Architecture Badge (compact, never stretches)
                     Rectangle {
                         height: 22px;
-                        y: 4px;
+                        y: 3px;
+                        horizontal-stretch: 0;
                         border-radius: 5px;
                         background: #141c2c;
                         border-width: 1px;
@@ -204,7 +280,7 @@ export component MainWindow inherits Window {
                             padding-left: 8px;
                             padding-right: 8px;
                             Text {
-                                text: "v9.0.0 C++23 • SLINT • LIBAV* 9.1";
+                                text: "v9.1.0 C++23 • SLINT • LIBAV* 9.1";
                                 color: Theme.ok;
                                 font-family: "Consolas";
                                 font-size: 10px;
@@ -215,27 +291,26 @@ export component MainWindow inherits Window {
                     }
 
                     Rectangle { horizontal-stretch: 1; }
-                }
 
-                // Row 2: Action buttons (exact 1:1 with pyir_gui.py)
-                HorizontalLayout {
-                    spacing: 6px;
+                    // Compact Action Buttons right-aligned (1:1 with Python Instant Replay — never stretched!)
                     CyberButton {
-                        horizontal-stretch: 1;
+                        width: 108px;
                         text: root.is-recording ? "Turn Off" : "Turn On";
                         variant: root.is-recording ? "danger" : "primary";
                         clicked => { root.toggle-recording(); }
                     }
                     CyberButton {
-                        horizontal-stretch: 1;
+                        width: 96px;
                         text: "Save clip";
                         clicked => { root.save-clip-now(); }
                     }
                     CyberButton {
-                        text: "Clips";
+                        width: 92px;
+                        text: "Dashboard";
                         clicked => { root.open-dashboard(); }
                     }
                     CyberButton {
+                        width: 76px;
                         text: "? Help";
                         checked: root.help-drawer-open;
                         clicked => { root.help-drawer-open = !root.help-drawer-open; }
@@ -299,8 +374,8 @@ export component MainWindow inherits Window {
                     { name: "System Settings" },
                     { name: "Logs and Console" },
                 ]: Rectangle {
-                    height: 34px;
-                    horizontal-stretch: 1;
+                    height: 32px;
+                    horizontal-stretch: 0;
                     border-top-left-radius: 8px;
                     border-top-right-radius: 8px;
                     background: root.active-tab == idx ? Theme.tab-active : Theme.tab-bg;
@@ -322,7 +397,10 @@ export component MainWindow inherits Window {
 
                     TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.active-tab = idx; }
+                        clicked => {
+                            root.open-menu-id = 0;
+                            root.active-tab = idx;
+                        }
                     }
                 }
             }
@@ -336,20 +414,142 @@ export component MainWindow inherits Window {
                 border-radius: 8px;
                 clip: true;
 
-                // TAB 0: MEDIA METRICS (2-column at >= 860px, stacked 1-column at narrow widths)
+                // TAB 0: MEDIA METRICS (SINGLE unconditional ScrollView child + strict 50/50 clamped columns)
                 if root.active-tab == 0: ScrollView {
                     width: parent.width;
                     height: parent.height;
-                    viewport-width: parent.width - 14px;
-                    if root.width >= 860px: HorizontalLayout {
+                    content-y <=> root.media-scroll-y;
+                    vertical-scrollbar-policy: always-on;
+                    horizontal-scrollbar-policy: always-off;
+
+                    VerticalLayout {
+                        width: parent.visible-width;
                         padding: 10px;
                         spacing: 10px;
-                        alignment: stretch;
 
-                        VerticalLayout {
-                            horizontal-stretch: 1;
+                        if root.width >= 900px: HorizontalLayout {
                             spacing: 10px;
                             alignment: start;
+
+                            VerticalLayout {
+                                width: (parent.width - 30px) / 2;
+                                spacing: 10px;
+                                alignment: start;
+                                for g in root.media-left-groups: GroupCard {
+                                    section: g;
+                                    text-edited(k, v) => { root.field-text-edited(k, v); }
+                                    bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                                    open-dropdown(k) => { root.field-open-dropdown(k); }
+                                    open-field-help(k) => { root.field-open-help(k); }
+                                    open-codec-help(c) => { root.codec-open-help(c); }
+                                    test-codec(c) => { root.codec-test(c); }
+                                    browse-path(k) => { root.browse-path(k); }
+                                    pick-color(k) => { root.pick-color(k); }
+                                    capture-hotkey(k) => { root.capture-hotkey(k); }
+                                    open-profiles-editor => { root.open-profiles-editor(); }
+                                    group-action(a) => { root.group-action(a); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                width: (parent.width - 30px) / 2;
+                                spacing: 10px;
+                                alignment: start;
+                                for g in root.media-right-groups: GroupCard {
+                                    section: g;
+                                    text-edited(k, v) => { root.field-text-edited(k, v); }
+                                    bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                                    open-dropdown(k) => { root.field-open-dropdown(k); }
+                                    open-field-help(k) => { root.field-open-help(k); }
+                                    open-codec-help(c) => { root.codec-open-help(c); }
+                                    test-codec(c) => { root.codec-test(c); }
+                                    browse-path(k) => { root.browse-path(k); }
+                                    pick-color(k) => { root.pick-color(k); }
+                                    capture-hotkey(k) => { root.capture-hotkey(k); }
+                                    open-profiles-editor => { root.open-profiles-editor(); }
+                                    group-action(a) => { root.group-action(a); }
+                                }
+
+                                // Group 6: FFmpeg Commands (1:1 with pyir_gui.py g_cmd)
+                                Rectangle {
+                                    min-width: 0px;
+                                    background: Theme.panel;
+                                    border-color: Theme.border;
+                                    border-width: 1px;
+                                    border-radius: 8px;
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Rectangle { width: 4px; height: 16px; y: 2px; border-radius: 2px; background: Theme.border; }
+                                            Text { text: "FFmpeg / libav* commands"; color: Theme.group-title; font-size: 13px; font-weight: 700; }
+                                        }
+                                        Text {
+                                            text: "1) Recording pipeline command (runs continuously in-process via libav* 9.1):";
+                                            color: Theme.muted;
+                                            font-size: 11px;
+                                        }
+                                        Rectangle {
+                                            height: 60px;
+                                            background: Theme.input-bg;
+                                            border-color: Theme.border-dim;
+                                            border-width: 1px;
+                                            border-radius: 5px;
+                                            clip: true;
+                                            VerticalLayout {
+                                                padding: 6px;
+                                                TextInput {
+                                                    text <=> root.record-cmd-preview;
+                                                    color: Theme.ok;
+                                                    font-family: "Consolas";
+                                                    font-size: 11px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            text: "2) Save command (muxes buffered stream into final clip):";
+                                            color: Theme.muted;
+                                            font-size: 11px;
+                                        }
+                                        Rectangle {
+                                            height: 54px;
+                                            background: Theme.input-bg;
+                                            border-color: Theme.border-dim;
+                                            border-width: 1px;
+                                            border-radius: 5px;
+                                            clip: true;
+                                            VerticalLayout {
+                                                padding: 6px;
+                                                TextInput {
+                                                    text <=> root.save-cmd-preview;
+                                                    color: Theme.ok;
+                                                    font-family: "Consolas";
+                                                    font-size: 11px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+                                            CyberButton {
+                                                text: "Apply record cmd to GUI";
+                                                clicked => { root.apply-cmd-override("record", root.record-cmd-preview); }
+                                            }
+                                            CyberButton {
+                                                text: "Apply save cmd to GUI";
+                                                clicked => { root.apply-cmd-override("save", root.save-cmd-preview); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.width < 900px: VerticalLayout {
+                            spacing: 10px;
                             for g in root.media-left-groups: GroupCard {
                                 section: g;
                                 text-edited(k, v) => { root.field-text-edited(k, v); }
@@ -359,14 +559,11 @@ export component MainWindow inherits Window {
                                 open-codec-help(c) => { root.codec-open-help(c); }
                                 test-codec(c) => { root.codec-test(c); }
                                 browse-path(k) => { root.browse-path(k); }
+                                pick-color(k) => { root.pick-color(k); }
+                                capture-hotkey(k) => { root.capture-hotkey(k); }
+                                open-profiles-editor => { root.open-profiles-editor(); }
                                 group-action(a) => { root.group-action(a); }
                             }
-                        }
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 10px;
-                            alignment: start;
                             for g in root.media-right-groups: GroupCard {
                                 section: g;
                                 text-edited(k, v) => { root.field-text-edited(k, v); }
@@ -376,125 +573,75 @@ export component MainWindow inherits Window {
                                 open-codec-help(c) => { root.codec-open-help(c); }
                                 test-codec(c) => { root.codec-test(c); }
                                 browse-path(k) => { root.browse-path(k); }
+                                pick-color(k) => { root.pick-color(k); }
+                                capture-hotkey(k) => { root.capture-hotkey(k); }
+                                open-profiles-editor => { root.open-profiles-editor(); }
                                 group-action(a) => { root.group-action(a); }
                             }
-
-                            // Group 6: FFmpeg Commands (1:1 with pyir_gui.py g_cmd)
-                            Rectangle {
-                                background: Theme.panel;
-                                border-color: Theme.border;
-                                border-width: 1px;
-                                border-radius: 8px;
-                                VerticalLayout {
-                                    padding: 12px;
-                                    spacing: 8px;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        Rectangle { width: 4px; height: 16px; y: 2px; border-radius: 2px; background: Theme.border; }
-                                        Text { text: "FFmpeg / libav* commands"; color: Theme.group-title; font-size: 13px; font-weight: 700; }
-                                    }
-                                    Text {
-                                        text: "1) Recording pipeline command (runs continuously in-process via libav* 9.1):";
-                                        color: Theme.muted;
-                                        font-size: 11px;
-                                    }
-                                    Rectangle {
-                                        height: 54px;
-                                        background: Theme.input-bg;
-                                        border-color: Theme.border-dim;
-                                        border-width: 1px;
-                                        border-radius: 5px;
-                                        VerticalLayout {
-                                            padding: 6px;
-                                            TextInput {
-                                                text <=> root.record-cmd-preview;
-                                                color: Theme.ok;
-                                                font-family: "Consolas";
-                                                font-size: 11px;
-                                                wrap: word-wrap;
-                                            }
-                                        }
-                                    }
-                                    Text {
-                                        text: "2) Save command (muxes buffered stream into final clip):";
-                                        color: Theme.muted;
-                                        font-size: 11px;
-                                    }
-                                    Rectangle {
-                                        height: 54px;
-                                        background: Theme.input-bg;
-                                        border-color: Theme.border-dim;
-                                        border-width: 1px;
-                                        border-radius: 5px;
-                                        VerticalLayout {
-                                            padding: 6px;
-                                            TextInput {
-                                                text <=> root.save-cmd-preview;
-                                                color: Theme.ok;
-                                                font-family: "Consolas";
-                                                font-size: 11px;
-                                                wrap: word-wrap;
-                                            }
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-                                        CyberButton {
-                                            text: "Apply record cmd to GUI";
-                                            clicked => { root.apply-cmd-override("record", root.record-cmd-preview); }
-                                        }
-                                        CyberButton {
-                                            text: "Apply save cmd to GUI";
-                                            clicked => { root.apply-cmd-override("save", root.save-cmd-preview); }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if root.width < 860px: VerticalLayout {
-                        padding: 8px;
-                        spacing: 8px;
-                        for g in root.media-left-groups: GroupCard {
-                            section: g;
-                            text-edited(k, v) => { root.field-text-edited(k, v); }
-                            bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
-                            open-dropdown(k) => { root.field-open-dropdown(k); }
-                            open-field-help(k) => { root.field-open-help(k); }
-                            open-codec-help(c) => { root.codec-open-help(c); }
-                            test-codec(c) => { root.codec-test(c); }
-                            browse-path(k) => { root.browse-path(k); }
-                            group-action(a) => { root.group-action(a); }
-                        }
-                        for g in root.media-right-groups: GroupCard {
-                            section: g;
-                            text-edited(k, v) => { root.field-text-edited(k, v); }
-                            bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
-                            open-dropdown(k) => { root.field-open-dropdown(k); }
-                            open-field-help(k) => { root.field-open-help(k); }
-                            open-codec-help(c) => { root.codec-open-help(c); }
-                            test-codec(c) => { root.codec-test(c); }
-                            browse-path(k) => { root.browse-path(k); }
-                            group-action(a) => { root.group-action(a); }
                         }
                     }
                 }
 
-                // TAB 1: SYSTEM SETTINGS (2-column at >= 860px, stacked 1-column at narrow widths)
+                // TAB 1: SYSTEM SETTINGS (SINGLE unconditional ScrollView child + strict 50/50 clamped columns)
                 if root.active-tab == 1: ScrollView {
                     width: parent.width;
                     height: parent.height;
-                    viewport-width: parent.width - 14px;
-                    if root.width >= 860px: HorizontalLayout {
+                    content-y <=> root.sys-scroll-y;
+                    vertical-scrollbar-policy: always-on;
+                    horizontal-scrollbar-policy: always-off;
+
+                    VerticalLayout {
+                        width: parent.visible-width;
                         padding: 10px;
                         spacing: 10px;
-                        alignment: stretch;
 
-                        VerticalLayout {
-                            horizontal-stretch: 1;
+                        if root.width >= 900px: HorizontalLayout {
                             spacing: 10px;
                             alignment: start;
+
+                            VerticalLayout {
+                                width: (parent.width - 30px) / 2;
+                                spacing: 10px;
+                                alignment: start;
+                                for g in root.sys-left-groups: GroupCard {
+                                    section: g;
+                                    text-edited(k, v) => { root.field-text-edited(k, v); }
+                                    bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                                    open-dropdown(k) => { root.field-open-dropdown(k); }
+                                    open-field-help(k) => { root.field-open-help(k); }
+                                    open-codec-help(c) => { root.codec-open-help(c); }
+                                    test-codec(c) => { root.codec-test(c); }
+                                    browse-path(k) => { root.browse-path(k); }
+                                    pick-color(k) => { root.pick-color(k); }
+                                    capture-hotkey(k) => { root.capture-hotkey(k); }
+                                    open-profiles-editor => { root.open-profiles-editor(); }
+                                    group-action(a) => { root.group-action(a); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                width: (parent.width - 30px) / 2;
+                                spacing: 10px;
+                                alignment: start;
+                                for g in root.sys-right-groups: GroupCard {
+                                    section: g;
+                                    text-edited(k, v) => { root.field-text-edited(k, v); }
+                                    bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                                    open-dropdown(k) => { root.field-open-dropdown(k); }
+                                    open-field-help(k) => { root.field-open-help(k); }
+                                    open-codec-help(c) => { root.codec-open-help(c); }
+                                    test-codec(c) => { root.codec-test(c); }
+                                    browse-path(k) => { root.browse-path(k); }
+                                    pick-color(k) => { root.pick-color(k); }
+                                    capture-hotkey(k) => { root.capture-hotkey(k); }
+                                    open-profiles-editor => { root.open-profiles-editor(); }
+                                    group-action(a) => { root.group-action(a); }
+                                }
+                            }
+                        }
+
+                        if root.width < 900px: VerticalLayout {
+                            spacing: 10px;
                             for g in root.sys-left-groups: GroupCard {
                                 section: g;
                                 text-edited(k, v) => { root.field-text-edited(k, v); }
@@ -504,14 +651,11 @@ export component MainWindow inherits Window {
                                 open-codec-help(c) => { root.codec-open-help(c); }
                                 test-codec(c) => { root.codec-test(c); }
                                 browse-path(k) => { root.browse-path(k); }
+                                pick-color(k) => { root.pick-color(k); }
+                                capture-hotkey(k) => { root.capture-hotkey(k); }
+                                open-profiles-editor => { root.open-profiles-editor(); }
                                 group-action(a) => { root.group-action(a); }
                             }
-                        }
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 10px;
-                            alignment: start;
                             for g in root.sys-right-groups: GroupCard {
                                 section: g;
                                 text-edited(k, v) => { root.field-text-edited(k, v); }
@@ -521,34 +665,11 @@ export component MainWindow inherits Window {
                                 open-codec-help(c) => { root.codec-open-help(c); }
                                 test-codec(c) => { root.codec-test(c); }
                                 browse-path(k) => { root.browse-path(k); }
+                                pick-color(k) => { root.pick-color(k); }
+                                capture-hotkey(k) => { root.capture-hotkey(k); }
+                                open-profiles-editor => { root.open-profiles-editor(); }
                                 group-action(a) => { root.group-action(a); }
                             }
-                        }
-                    }
-                    if root.width < 860px: VerticalLayout {
-                        padding: 8px;
-                        spacing: 8px;
-                        for g in root.sys-left-groups: GroupCard {
-                            section: g;
-                            text-edited(k, v) => { root.field-text-edited(k, v); }
-                            bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
-                            open-dropdown(k) => { root.field-open-dropdown(k); }
-                            open-field-help(k) => { root.field-open-help(k); }
-                            open-codec-help(c) => { root.codec-open-help(c); }
-                            test-codec(c) => { root.codec-test(c); }
-                            browse-path(k) => { root.browse-path(k); }
-                            group-action(a) => { root.group-action(a); }
-                        }
-                        for g in root.sys-right-groups: GroupCard {
-                            section: g;
-                            text-edited(k, v) => { root.field-text-edited(k, v); }
-                            bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
-                            open-dropdown(k) => { root.field-open-dropdown(k); }
-                            open-field-help(k) => { root.field-open-help(k); }
-                            open-codec-help(c) => { root.codec-open-help(c); }
-                            test-codec(c) => { root.codec-test(c); }
-                            browse-path(k) => { root.browse-path(k); }
-                            group-action(a) => { root.group-action(a); }
                         }
                     }
                 }
@@ -572,6 +693,8 @@ export component MainWindow inherits Window {
                     exp-trace <=> root.log-exp-trace;
                     exp-accumulated <=> root.log-exp-accumulated;
                     exp-archive-zip <=> root.log-exp-archive-zip;
+                    show-export-popup <=> root.log-export-popup-open;
+                    show-filter-popup <=> root.log-filter-popup-open;
                     filter-changed => { root.log-filter-changed(); }
                     search-changed(q) => { root.log-search-changed(q); }
                     export-logs-clicked => { root.log-export-clicked(); }
@@ -588,16 +711,16 @@ export component MainWindow inherits Window {
 
         // ============================================================ FOOTER SAVE BAR
         Rectangle {
-            height: 44px;
+            height: 42px;
             background: Theme.panel;
             border-color: Theme.border;
             border-width: 1px;
             border-radius: 10px;
 
             HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                spacing: 6px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
 
                 Text {
                     horizontal-stretch: 1;
@@ -609,10 +732,12 @@ export component MainWindow inherits Window {
                     overflow: elide;
                 }
 
-                // Clean Royalty-Free "Made with Slint" badge
+                // Compact Royalty-Free "Made with Slint" badge (horizontal-stretch: 0, exact width!)
                 Rectangle {
+                    width: 124px;
                     height: 24px;
-                    y: 10px;
+                    y: 9px;
+                    horizontal-stretch: 0;
                     border-radius: 12px;
                     background: #141c2c;
                     border-width: 1px;
@@ -620,7 +745,8 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         padding-left: 10px;
                         padding-right: 10px;
-                        spacing: 5px;
+                        spacing: 6px;
+                        alignment: center;
                         Rectangle { width: 7px; height: 7px; y: 8px; border-radius: 3.5px; background: Theme.accent; }
                         Text {
                             text: "Made with Slint";
@@ -633,21 +759,135 @@ export component MainWindow inherits Window {
                 }
 
                 CyberButton {
-                    y: 7px;
+                    y: 6px;
                     text: "Reset";
                     clicked => { root.reset-defaults(); }
                 }
                 CyberButton {
-                    y: 7px;
+                    y: 6px;
                     text: "Revert";
                     clicked => { root.revert-settings(); }
                 }
                 CyberButton {
-                    y: 7px;
-                    text: "Save";
+                    y: 6px;
+                    text: "Save settings";
                     variant: "primary";
                     clicked => { root.save-settings(); }
                 }
+            }
+        }
+
+        // ============================================================ BOTTOM STATUS BAR (1:1 Python QStatusBar)
+        Rectangle {
+            height: 22px;
+            background: #0b0d14;
+            border-color: #1c2436;
+            border-width: 1px;
+            border-radius: 4px;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 16px;
+                Text {
+                    text: root.status-ffmpeg-text;
+                    color: Theme.muted;
+                    font-family: "Consolas";
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.status-disk-text;
+                    color: Theme.ok;
+                    font-family: "Consolas";
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.status-clips-text;
+                    color: Theme.accent;
+                    font-family: "Consolas";
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // ============================================================ OVERLAY 0: TOP MENU BAR POPUPS
+    if root.open-menu-id > 0: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        TouchArea { clicked => { root.open-menu-id = 0; } }
+
+        // File menu
+        if root.open-menu-id == 1: Rectangle {
+            x: 14px;
+            y: 32px;
+            width: 210px;
+            height: 104px;
+            background: #141926;
+            border-color: Theme.border;
+            border-width: 1px;
+            border-radius: 6px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                CyberMenuItem { text: "Open tool folder"; clicked => { root.open-menu-id = 0; root.menu-action("open_tool_folder"); } }
+                CyberMenuItem { text: "Open clips folder"; clicked => { root.open-menu-id = 0; root.menu-action("open_clips_folder"); } }
+                Rectangle { height: 1px; background: #26314a; }
+                CyberMenuItem { text: "Quit"; danger: true; clicked => { root.open-menu-id = 0; root.menu-action("quit"); } }
+            }
+        }
+
+        // Tools menu
+        if root.open-menu-id == 2: Rectangle {
+            x: 56px;
+            y: 32px;
+            width: 268px;
+            height: 342px;
+            background: #141926;
+            border-color: Theme.border;
+            border-width: 1px;
+            border-radius: 6px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                CyberMenuItem { text: "Clips dashboard"; clicked => { root.open-menu-id = 0; root.menu-action("open_dashboard"); } }
+                CyberMenuItem { text: "Test capture now"; clicked => { root.open-menu-id = 0; root.menu-action("selftest"); } }
+                Rectangle { height: 1px; background: #26314a; }
+                CyberMenuItem { text: "Video codec reference (?)"; clicked => { root.open-menu-id = 0; root.menu-action("help_video"); } }
+                CyberMenuItem { text: "Audio codec reference (?)"; clicked => { root.open-menu-id = 0; root.menu-action("help_audio"); } }
+                CyberMenuItem { text: "Ring buffer container reference (?)"; clicked => { root.open-menu-id = 0; root.menu-action("help_ring"); } }
+                CyberMenuItem { text: "Segment container reference (?)"; clicked => { root.open-menu-id = 0; root.menu-action("help_segment"); } }
+                CyberMenuItem { text: "Capture engine reference (?)"; clicked => { root.open-menu-id = 0; root.menu-action("help_capture"); } }
+                CyberMenuItem { text: "Test video + audio + segment codecs"; clicked => { root.open-menu-id = 0; root.menu-action("test_all_codecs"); } }
+                Rectangle { height: 1px; background: #26314a; }
+                CyberMenuItem { text: "Verify log integrity"; clicked => { root.open-menu-id = 0; root.menu-action("verify_logs"); } }
+                CyberMenuItem { text: "Copy diagnostic report"; clicked => { root.open-menu-id = 0; root.menu-action("copy_diagnostics"); } }
+                CyberMenuItem { text: "Save diagnostics zip"; clicked => { root.open-menu-id = 0; root.menu-action("save_diagnostics_zip"); } }
+            }
+        }
+
+        // Help menu
+        if root.open-menu-id == 3: Rectangle {
+            x: 108px;
+            y: 32px;
+            width: 240px;
+            height: 74px;
+            background: #141926;
+            border-color: Theme.border;
+            border-width: 1px;
+            border-radius: 6px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                CyberMenuItem { text: "Fullscreen games & overlays..."; clicked => { root.open-menu-id = 0; root.menu-action("help_fullscreen"); } }
+                CyberMenuItem { text: "About Windows Instant Replay"; clicked => { root.open-menu-id = 0; root.menu-action("about"); } }
             }
         }
     }
@@ -807,35 +1047,143 @@ export component MainWindow inherits Window {
                         clicked => { root.field-help-open = false; }
                     }
                 }
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.input-bg;
+                    border-color: Theme.border-dim;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    VerticalLayout {
+                        padding: 10px;
+                        Text {
+                            text: root.field-help-body;
+                            color: Theme.text;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
                 Text {
-                    text: "Setting key: " + root.field-help-key;
-                    color: Theme.accent;
+                    text: root.field-help-meta;
+                    color: Theme.muted;
                     font-family: "Consolas";
                     font-size: 11px;
                 }
-                Text {
-                    vertical-stretch: 1;
-                    text: root.field-help-body;
-                    color: Theme.text;
-                    font-size: 13px;
-                    wrap: word-wrap;
+            }
+        }
+    }
+
+    // ============================================================ OVERLAY 3: PROCESS PROFILES EDITOR MODAL
+    if root.profiles-modal-open: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #05070cb0;
+        TouchArea { clicked => { root.profiles-modal-open = false; } }
+        Rectangle {
+            width: min(680px, parent.width - 48px);
+            height: min(460px, parent.height - 64px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #141824;
+            border-color: Theme.border;
+            border-width: 2px;
+            border-radius: 10px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Process Profiles & Per-Game Colors";
+                        color: Theme.ok;
+                        font-size: 15px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    CyberButton {
+                        text: "X";
+                        height: 26px;
+                        clicked => { root.profiles-modal-open = false; }
+                    }
                 }
+                Text {
+                    text: "Configure per-process overrides for rolling buffer length, clip length, auto-recording, and accent color.";
+                    color: Theme.muted;
+                    font-size: 11px;
+                }
+                // Add new profile row
                 Rectangle {
-                    height: 36px;
-                    background: Theme.info-bg;
-                    border-color: Theme.info-border;
+                    height: 44px;
+                    background: #0d1018;
+                    border-color: Theme.border-dim;
                     border-width: 1px;
                     border-radius: 6px;
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        Text {
-                            text: root.field-help-meta;
-                            color: Theme.info-text;
-                            font-family: "Consolas";
-                            font-size: 11px;
-                            vertical-alignment: center;
-                            overflow: elide;
+                        padding: 6px;
+                        spacing: 6px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            background: #151b2a;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: #26314a;
+                            HorizontalLayout {
+                                padding-left: 6px; padding-right: 6px;
+                                TextInput { text <=> root.new-prof-exe; color: Theme.text; font-size: 12px; vertical-alignment: center; single-line: true; }
+                            }
+                            if root.new-prof-exe == "": Text { x: 6px; text: "game.exe"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            width: 68px;
+                            background: #151b2a; border-radius: 4px; border-width: 1px; border-color: #26314a;
+                            HorizontalLayout { padding-left: 6px; padding-right: 6px; TextInput { text <=> root.new-prof-buf; color: Theme.text; font-size: 12px; vertical-alignment: center; single-line: true; } }
+                        }
+                        Rectangle {
+                            width: 68px;
+                            background: #151b2a; border-radius: 4px; border-width: 1px; border-color: #26314a;
+                            HorizontalLayout { padding-left: 6px; padding-right: 6px; TextInput { text <=> root.new-prof-clip; color: Theme.text; font-size: 12px; vertical-alignment: center; single-line: true; } }
+                        }
+                        Rectangle {
+                            width: 78px;
+                            background: #151b2a; border-radius: 4px; border-width: 1px; border-color: #26314a;
+                            HorizontalLayout { padding-left: 6px; padding-right: 6px; TextInput { text <=> root.new-prof-accent; color: Theme.accent; font-size: 12px; vertical-alignment: center; single-line: true; } }
+                        }
+                        CyberToggle { y: 4px; checked <=> root.new-prof-auto; }
+                        CyberButton {
+                            text: "Add";
+                            variant: "primary";
+                            clicked => {
+                                root.profile-add(root.new-prof-exe, root.new-prof-buf, root.new-prof-clip, root.new-prof-auto, root.new-prof-accent);
+                                root.new-prof-exe = "";
+                            }
+                        }
+                    }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for p in root.profile-items: Rectangle {
+                        height: 38px;
+                        background: transparent;
+                        Rectangle {
+                            y: 2px;
+                            width: parent.width - 6px;
+                            height: 34px;
+                            border-radius: 6px;
+                            background: #191e2c;
+                            border-width: 1px;
+                            border-color: #2a3248;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 6px;
+                                spacing: 10px;
+                                Rectangle { width: 14px; height: 14px; y: 10px; border-radius: 3px; background: p.accent-color; }
+                                Text { horizontal-stretch: 1; text: p.exe-name; color: Theme.text; font-family: "Consolas"; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                                Text { text: "Buf: " + p.buffer-s + "s"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                Text { text: "Clip: " + p.clip-s + "s"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                Text { text: p.auto-record ? "Auto: ON" : "Auto: OFF"; color: p.auto-record ? Theme.ok : Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                CyberButton { text: "Remove"; variant: "danger"; height: 24px; y: 5px; clicked => { root.profile-remove(p.exe-name); } }
+                            }
                         }
                     }
                 }
@@ -843,20 +1191,18 @@ export component MainWindow inherits Window {
         }
     }
 
-    // ============================================================ OVERLAY 3: SLIDE-OUT HELP DRAWER
+    // ============================================================ OVERLAY 4: SLIDE-IN CODEC & CAPTURE HELP DRAWER
     HelpDrawer {
-        width: parent.width;
-        height: parent.height;
         open: root.help-drawer-open;
         entries: root.help-entries;
         active-category <=> root.help-category;
         search-text <=> root.help-search;
         close-requested => { root.help-drawer-open = false; }
-        category-selected(cat) => { root.help-category-changed(cat); }
+        category-selected(c) => { root.help-category-changed(c); }
         search-changed(q) => { root.help-search-changed(q); }
-        use-codec(cat, name) => {
+        use-codec(c, n) => {
+            root.help-use-codec(c, n);
             root.help-drawer-open = false;
-            root.help-use-codec(cat, name);
         }
     }
 }
