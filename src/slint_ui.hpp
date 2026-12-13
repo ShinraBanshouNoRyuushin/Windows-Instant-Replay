@@ -968,7 +968,7 @@ class SlintDesktopApp {
             if (a == "open_tool_folder") {
                 ShellExecuteW(nullptr, L"open", app_paths().app_dir.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             } else if (a == "open_clips_folder") {
-                std::filesystem::path cp = cfg_.value("clip_dir", app_paths().clip_dir.string());
+                std::filesystem::path cp = cfg_.value("clip_dir", (app_paths().app_dir / "Instant Replay" / "Clips").string());
                 std::error_code ec; std::filesystem::create_directories(cp, ec);
                 ShellExecuteW(nullptr, L"open", cp.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             } else if (a == "quit") {
@@ -1319,7 +1319,7 @@ class SlintDesktopApp {
                 std::string disk_txt = "Disk free: -- GB";
                 std::string clips_txt = "Clips: 0";
                 {
-                    std::filesystem::path cdir = app_paths().clip_dir;
+                    std::filesystem::path cdir = cfg_.value("clip_dir", (app_paths().app_dir / "Instant Replay" / "Clips").string());
                     ULARGE_INTEGER avail{}, total{}, freeb{};
                     if (GetDiskFreeSpaceExW(cdir.wstring().c_str(), &avail, &total, &freeb) ||
                         GetDiskFreeSpaceExW(app_paths().app_dir.wstring().c_str(), &avail, &total, &freeb)) {
