@@ -51,10 +51,11 @@ static int run_windows_self_test() {
 
     auto check = [](bool cond, const std::string& label) {
         if (!cond) {
-            std::cerr << "[FAIL] " << label << "\n";
+            std::cerr << "[FAIL] " << label << std::endl;
+            std::cout << "[FAIL] " << label << std::endl;
             std::exit(1);
         }
-        std::cout << "[PASS] " << label << "\n";
+        std::cout << "[PASS] " << label << std::endl;
     };
 
     // 1. Settings & Schema Parity (all 140 settings, 50 restart keys, 50 helpdata entries)
@@ -275,14 +276,19 @@ static int run_windows_self_test() {
 
     // Gate 7e: WallClockAudioPacer accuracy (Logs.rar Fix #9 — zero 35% silence drift)
     {
+        auto t_start = std::chrono::steady_clock::now();
         WallClockAudioPacer pacer(48000);
         uint64_t total_emitted = 0;
         for (int i = 0; i < 25; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             total_emitted += pacer.due_silence_frames();
         }
-        check(total_emitted >= 9600 && total_emitted <= 19200,
-              "Gate 7e: WallClockAudioPacer verified (~250ms -> " + std::to_string(total_emitted) + " frames @ 48kHz)");
+        double elapsed_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+        double expected_f = elapsed_s * 48000.0;
+        double ratio = expected_f > 0.0 ? (static_cast<double>(total_emitted) / expected_f) : 0.0;
+        check(ratio >= 0.90 && ratio <= 1.10,
+              "Gate 7e: WallClockAudioPacer verified (elapsed=" + std::to_string(elapsed_s) +
+              "s -> " + std::to_string(total_emitted) + " frames @ 48kHz, ratio=" + std::to_string(ratio) + ")");
     }
 
     // Gate 7f: FrameStallWatchdog (Logs.rar Fix #6 — ignores locked desktop, catches frozen frame counter)
