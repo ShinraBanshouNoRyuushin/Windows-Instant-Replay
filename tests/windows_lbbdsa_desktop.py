@@ -201,7 +201,7 @@ def main():
             import numpy as np
             diff = float(np.mean(np.abs(np.asarray(img0, dtype=np.int16) - np.asarray(img1, dtype=np.int16))))
             print(f"[LBBDSA] Dashboard playback mean pixel diff (2.0s): {diff:.3f}")
-        assert diff > 0.5, f"Dashboard player did not advance video frames (mean pixel diff={diff:.3f})"
+            assert diff > 0.5, f"Dashboard player did not advance video frames (mean pixel diff={diff:.3f})"
             user32.PostMessageW(dash, 0x0010, 0, 0)  # WM_CLOSE
             time.sleep(0.5)
 
