@@ -78,9 +78,9 @@ jobs:
           $stage = "release_stage/WindowsInstantReplay_v9.0.0_Cpp23_Win64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "build/Release/WindowsInstantReplay.exe" "$stage/WindowsInstantReplay.exe"
-          # Bundle Slint C++ runtime DLL if present
-          Get-ChildItem "third_party/slint/bin/*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName "$stage/$($_.Name)"
+          # Bundle Slint C++ runtime DLL(s) from SDK (lib/ or bin/)
+          Get-ChildItem -Recurse "third_party/slint" -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "$stage/$($_.Name)" -Force
           }
           Get-ChildItem "build/Release/*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item $_.FullName "$stage/$($_.Name)"
