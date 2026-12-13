@@ -770,8 +770,8 @@ public:
         std::string open_err;
         if (!libav_ptr->open(cfg_copy, cap_w, cap_h, target_fps,
                 [this](const uint8_t* data, size_t n) {
-                    if (ring_ && running_.load()) ring_->feed(data, n);
-                }, open_err)) {
+                    if (ring_) ring_->feed(data, n);
+                }, open_err, !synthetic_testsrc)) {
             cap_ptr->shutdown();
             std::lock_guard<std::mutex> lk(mu_);
             state_ = "error";

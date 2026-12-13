@@ -708,7 +708,8 @@ public:
               int height,
               int fps,
               std::function<void(const uint8_t*, size_t)> on_muxed_chunk,
-              std::string& err_out) {
+              std::string& err_out,
+              bool enable_audio = true) {
         close();
         init_libav_logging();
 
@@ -720,7 +721,7 @@ public:
         std::string req_v = cfg.value("video_encoder", std::string("h264_nvenc"));
         std::string req_a = cfg.value("audio_codec", std::string("aac"));
         std::string ring_fmt = map_container_muxer(cfg.value("ring_format", std::string("mpegts")));
-        bool with_audio = (cfg.value("audio_source", std::string("wasapi")) != "none" && req_a != "none");
+        bool with_audio = (enable_audio && cfg.value("audio_source", std::string("wasapi")) != "none" && req_a != "none");
 
         // Try requested video encoder first; if GPU encoder fails on headless VM, cleanly fall back to libx264
         const AVCodec* vcodec = avcodec_find_encoder_by_name(req_v.c_str());
@@ -974,7 +975,7 @@ private:
             if (r == AVERROR(EAGAIN) || r == AVERROR_EOF || r < 0) break;
             av_packet_rescale_ts(pkt_, ctx->time_base, st->time_base);
             pkt_->stream_index = st->index;
-            av_interleaved_write_frame(fmt_ctx_, pkt_);
+            if (ast_) av_interleaved_write_frame(fmt_ctx_, pkt_); else av_write_frame(fmt_ctx_, pkt_);
             avio_flush(fmt_ctx_->pb);
             av_packet_unref(pkt_);
         }
