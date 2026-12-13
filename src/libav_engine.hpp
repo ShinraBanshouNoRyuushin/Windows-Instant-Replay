@@ -35,7 +35,7 @@
 #include <string>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include "json.hpp"
 
 #include "dxgi_capture.hpp"
 #include "log.hpp"
