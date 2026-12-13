@@ -710,8 +710,8 @@ class SlintDesktopApp {
             return 0;
         }
         if (msg == WM_WIR_RESTORE_MAIN) {
-            slint::invoke_from_event_loop([weak = self->ui_->as_weak()] {
-                if (auto ui = weak.lock()) ui->show();
+            slint::invoke_from_event_loop([weak = slint::ComponentWeakHandle<MainWindow>(self->ui_)] {
+                if (auto opt = weak.lock()) (*opt)->show();
             });
             return 0;
         }
@@ -730,8 +730,9 @@ class SlintDesktopApp {
         }
         if (msg == WM_WIR_SWITCH_TAB) {
             int tab = static_cast<int>(wp);
-            slint::invoke_from_event_loop([self, weak = self->ui_->as_weak(), tab] {
-                if (auto ui = weak.lock()) {
+            slint::invoke_from_event_loop([self, weak = slint::ComponentWeakHandle<MainWindow>(self->ui_), tab] {
+                if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
                     ui->set_active_tab(tab);
                     if (tab == 2) self->refresh_logs_ui();
                 }
@@ -740,8 +741,9 @@ class SlintDesktopApp {
         }
         if (msg == WM_WIR_TOGGLE_HELP) {
             bool open = (wp != 0);
-            slint::invoke_from_event_loop([self, weak = self->ui_->as_weak(), open] {
-                if (auto ui = weak.lock()) {
+            slint::invoke_from_event_loop([self, weak = slint::ComponentWeakHandle<MainWindow>(self->ui_), open] {
+                if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
                     if (open) self->refresh_help_drawer("all", "");
                     ui->set_help_drawer_open(open);
                 }
@@ -750,8 +752,9 @@ class SlintDesktopApp {
         }
         if (msg == WM_WIR_OPEN_FIELD_HELP) {
             int which = static_cast<int>(wp);
-            slint::invoke_from_event_loop([self, weak = self->ui_->as_weak(), which] {
-                if (auto ui = weak.lock()) {
+            slint::invoke_from_event_loop([self, weak = slint::ComponentWeakHandle<MainWindow>(self->ui_), which] {
+                if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
                     if (which == 2) ui->set_field_help_open(false);
                     else self->open_field_help_for_key(which == 0 ? "video_encoder" : "fps");
                 }
@@ -760,8 +763,9 @@ class SlintDesktopApp {
         }
         if (msg == WM_WIR_OPEN_DROPDOWN) {
             int which = static_cast<int>(wp);
-            slint::invoke_from_event_loop([self, weak = self->ui_->as_weak(), which] {
-                if (auto ui = weak.lock()) {
+            slint::invoke_from_event_loop([self, weak = slint::ComponentWeakHandle<MainWindow>(self->ui_), which] {
+                if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
                     if (which == 2) ui->set_dropdown_open(false);
                     else self->open_dropdown_for_key(which == 0 ? "video_encoder" : "fps");
                 }
@@ -819,8 +823,9 @@ class SlintDesktopApp {
                 std::string msg = ok
                     ? ("Saved clip: " + r.value("name", std::string("clip")))
                     : ("Save failed: " + r.value("error", std::string("buffer empty")));
-                slint::invoke_from_event_loop([weak = ui_->as_weak(), ok, msg] {
-                    if (auto ui = weak.lock()) {
+                slint::invoke_from_event_loop([weak = slint::ComponentWeakHandle<MainWindow>(ui_), ok, msg] {
+                    if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
                         ui->set_banner_kind(slint_detail::sstr(ok ? "info" : "err"));
                         ui->set_banner_text(slint_detail::sstr(msg));
                     }
@@ -889,8 +894,9 @@ class SlintDesktopApp {
                 std::string msg = ok
                     ? ("Codec test (" + c + ") PASSED: " + test_cfg.value("video_encoder", std::string("")) + " + " + test_cfg.value("audio_codec", std::string("")))
                     : ("Codec test (" + c + ") FAILED: " + r.value("error", std::string("incompatible")));
-                slint::invoke_from_event_loop([weak = ui_->as_weak(), ok, msg] {
-                    if (auto ui = weak.lock()) {
+                slint::invoke_from_event_loop([weak = slint::ComponentWeakHandle<MainWindow>(ui_), ok, msg] {
+                    if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
                         ui->set_banner_kind(slint_detail::sstr(ok ? "info" : "err"));
                         ui->set_banner_text(slint_detail::sstr(msg));
                     }
@@ -927,8 +933,9 @@ class SlintDesktopApp {
                 std::thread([this] {
                     auto g = detect_gpus_and_encoders(engine_.tools().ffmpeg);
                     std::string msg = "Detected " + std::to_string(g["encoders"].size()) + " libav* video encoder(s).";
-                    slint::invoke_from_event_loop([weak = ui_->as_weak(), msg] {
-                        if (auto ui = weak.lock()) {
+                    slint::invoke_from_event_loop([weak = slint::ComponentWeakHandle<MainWindow>(ui_), msg] {
+                        if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
                             ui->set_banner_kind(slint_detail::sstr("info"));
                             ui->set_banner_text(slint_detail::sstr(msg));
                         }
@@ -939,8 +946,9 @@ class SlintDesktopApp {
                     auto devs = enumerate_wasapi_outputs().devices;
                     audio_devices_ = devs;
                     std::string msg = "Found " + std::to_string(devs.size()) + " WASAPI output device(s).";
-                    slint::invoke_from_event_loop([weak = ui_->as_weak(), msg] {
-                        if (auto ui = weak.lock()) {
+                    slint::invoke_from_event_loop([weak = slint::ComponentWeakHandle<MainWindow>(ui_), msg] {
+                        if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
                             ui->set_banner_kind(slint_detail::sstr("info"));
                             ui->set_banner_text(slint_detail::sstr(msg));
                         }
@@ -954,8 +962,9 @@ class SlintDesktopApp {
                     auto r = test_codecs_together(test_cfg, engine_.tools().ffmpeg);
                     bool ok = r.value("ok", false);
                     std::string msg = ok ? "Capture & codec self-test PASSED." : ("Self-test FAILED: " + r.value("error", std::string("")));
-                    slint::invoke_from_event_loop([weak = ui_->as_weak(), ok, msg] {
-                        if (auto ui = weak.lock()) {
+                    slint::invoke_from_event_loop([weak = slint::ComponentWeakHandle<MainWindow>(ui_), ok, msg] {
+                        if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
                             ui->set_banner_kind(slint_detail::sstr(ok ? "info" : "err"));
                             ui->set_banner_text(slint_detail::sstr(msg));
                         }
@@ -1071,8 +1080,9 @@ class SlintDesktopApp {
                 bool do_logs = ((tick++ % 2) == 0);
                 bool do_icon = (tick == 2);
 
-                slint::invoke_from_event_loop([this, weak = ui_->as_weak(), rec, telem, do_logs, do_icon] {
-                    if (auto ui = weak.lock()) {
+                slint::invoke_from_event_loop([this, weak = slint::ComponentWeakHandle<MainWindow>(ui_), rec, telem, do_logs, do_icon] {
+                    if (auto opt = weak.lock()) {
+                    auto& ui = *opt;
                         ui->set_is_recording(rec);
                         ui->set_status_pill_text(slint_detail::sstr(rec ? "RECORDING" : "OFF"));
                         ui->set_telemetry_text(slint_detail::sstr(telem));
@@ -1102,8 +1112,9 @@ public:
             if (cfg_.value("close_to_tray", true)) {
                 ui_->hide();
                 if (cfg_.value("trim_memory_in_tray", false)) trim_working_set();
-                return slint::CloseRequestResponse::KeepWindowShown;
+                return slint::CloseRequestResponse::HideWindow;
             }
+            slint::quit_event_loop();
             return slint::CloseRequestResponse::HideWindow;
         });
     }
@@ -1129,7 +1140,7 @@ public:
         if (!start_minimized) {
             ui_->show();
         }
-        slint::run_event_loop();
+        slint::run_event_loop_until_quit();
         return 0;
     }
 };

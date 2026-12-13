@@ -60,7 +60,7 @@ else()
 endif()
 
 if(MSVC)
-    target_compile_options(WindowsInstantReplay PRIVATE /W3 /EHsc /utf-8 /bigobj /O2)
+    target_compile_options(WindowsInstantReplay PRIVATE /W3 /wd4244 /wd4267 /wd4305 /EHsc /utf-8 /bigobj /O2)
     target_link_options(WindowsInstantReplay PRIVATE /SUBSYSTEM:WINDOWS /MANIFEST:NO)
 else()
     target_compile_options(WindowsInstantReplay PRIVATE -Wall -Wextra -Wno-unused-parameter -O2)
