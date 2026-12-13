@@ -600,7 +600,7 @@ inline bool libav_remux_bytes_to_file(const std::vector<uint8_t>& raw_bytes,
                         } else {
                             av_channel_layout_default(&tx.enc->ch_layout, 2);
                         }
-                        tx.enc->sample_fmt = pick_audio_sample_fmt(enc_c);
+                        tx.enc->sample_fmt = pick_audio_sample_fmt(enc_c, target_enc_name);
                         tx.enc->bit_rate = 320000;
                         if (out_ctx->oformat->flags & AVFMT_GLOBALHEADER) {
                             tx.enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;

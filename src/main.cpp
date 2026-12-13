@@ -329,7 +329,7 @@ static int run_windows_self_test() {
         // Gate 8d: EXACT USER CRASH REGRESSION — h264 + s302m (mpegts) -> .mp4 in-process audio transcode!
 #ifdef WIR_HAS_LIBAV
         {
-            nlohmann::json s302_cfg = cfg;
+            nlohmann::json s302_cfg = defs;
             s302_cfg["video_encoder"] = "libx264";
             s302_cfg["audio_codec"] = "s302m";
             s302_cfg["ring_format"] = "mpegts";
