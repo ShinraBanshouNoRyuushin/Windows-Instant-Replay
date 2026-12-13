@@ -22,7 +22,7 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/download/v5.0.0-cpp23/WindowsInstantReplay_v5.0.0_Cpp23_Win64.zip" -OutFile "repro_bin\v5.zip"
           Expand-Archive -Path "repro_bin\v5.zip" -DestinationPath "repro_bin\app" -Force
           $script = @'
-          import ctypes, ctypes.wintypes as wt, json, os, subprocess, time
+          import ctypes, ctypes.wintypes as wt, glob, json, os, subprocess, time
           from PIL import ImageGrab
 
           user32 = ctypes.windll.user32
@@ -32,7 +32,9 @@ jobs:
           user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
           user32.mouse_event.argtypes = [wt.DWORD, wt.DWORD, wt.DWORD, ctypes.c_int, ctypes.c_size_t]
 
-          exe = os.path.abspath(r"repro_bin\app\WindowsInstantReplay.exe")
+          exes = glob.glob(r"repro_bin\**\WindowsInstantReplay.exe", recursive=True)
+          assert exes, f"EXE not found in repro_bin: {glob.glob('repro_bin/**/*', recursive=True)}"
+          exe = os.path.abspath(exes[0])
           out_dir = os.path.abspath("repro_out")
           rec = subprocess.Popen(["ffmpeg", "-y", "-f", "gdigrab", "-framerate", "15", "-i", "desktop",
                                   "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
@@ -55,12 +57,12 @@ jobs:
           time.sleep(0.8)
           # Rapid mouse wheel scrolling inside WIR_SettingsScrollPane to reproduce scroll smear
           user32.SetCursorPos(rc.left + 480, rc.top + 380)
-          for _ in range(12):
+          for _ in range(15):
               user32.mouse_event(0x0800, 0, 0, -120, 0)
-              time.sleep(0.04)
-          for _ in range(6):
+              time.sleep(0.03)
+          for _ in range(8):
               user32.mouse_event(0x0800, 0, 0, 120, 0)
-              time.sleep(0.04)
+              time.sleep(0.03)
           ImageGrab.grab(bbox=(rc.left, rc.top, rc.right, rc.bottom)).save(os.path.join(out_dir, "before_fix_scroll_smear.png"))
           # Click LOGS & ARCHIVE tab
           user32.SetCursorPos(rc.left + 520, rc.top + 115)
