@@ -60,7 +60,7 @@ inline constexpr UINT WM_WIR_SET_TRACE   = WM_APP + 55;
 
 #if defined(WIR_HAS_WEBVIEW2) && WIR_HAS_WEBVIEW2
 // Lightweight zero-dependency COM callback wrapper for WebView2 handlers
-template <typename Interface, typename Fn>
+template <typename Interface, typename Fn, typename... Args>
 class Wv2Handler final : public Interface {
     std::atomic<ULONG> ref_{1};
     Fn fn_;
@@ -82,15 +82,14 @@ public:
         if (r == 0) delete this;
         return r;
     }
-    template <typename... Args>
     HRESULT STDMETHODCALLTYPE Invoke(Args... args) override {
         return fn_(args...);
     }
 };
 
-template <typename Interface, typename Fn>
+template <typename Interface, typename... Args, typename Fn>
 Interface* make_wv2_handler(Fn&& fn) {
-    return new Wv2Handler<Interface, std::decay_t<Fn>>(std::forward<Fn>(fn));
+    return new Wv2Handler<Interface, std::decay_t<Fn>, Args...>(std::forward<Fn>(fn));
 }
 #endif
 
@@ -104,7 +103,7 @@ class WebViewDesktopApp {
     HWND hwnd_ = nullptr;
     HICON icon_big_ = nullptr;
     HICON icon_sm_ = nullptr;
-    TrayIcon tray_;
+    SystemTrayIcon tray_;
     NativeDashboardWindow dashboard_;
 
 #if defined(WIR_HAS_WEBVIEW2) && WIR_HAS_WEBVIEW2
@@ -173,7 +172,7 @@ class WebViewDesktopApp {
     void apply_saved_settings(const nlohmann::json& new_cfg) {
         auto errs = validate_all(new_cfg);
         if (!errs.empty()) {
-            post_json_to_ui({{"type", "saved"}, {"ok", false}, {"error", errs.begin()->first + ": " + errs.begin()->second}});
+            post_json_to_ui({{"type", "saved"}, {"ok", false}, {"error", errs.front()}});
             return;
         }
         nlohmann::json old_cfg = cfg_;
@@ -250,7 +249,7 @@ class WebViewDesktopApp {
             post_json_to_ui({
                 {"type", "init"},
                 {"cfg", cfg_},
-                {"schema", schema_json()},
+                {"schema", nlohmann::json::parse(EMBEDDED_SCHEMA_JSON)},
                 {"helpdata", helpdata_json()},
                 {"audio_devices", audio_devs.to_json()},
                 {"monitors", list_monitors_json()},
@@ -311,7 +310,7 @@ class WebViewDesktopApp {
                                  {"error", !res.value("ok", false)}});
             }).detach();
         } else if (act == "open_dashboard" || act == "preview_dashboard") {
-            dashboard_.open(cfg_, engine_.tools().ffmpeg);
+            dashboard_.open(cfg_, engine_.tools());
         } else if (act == "trim_ram") {
             double before = process_rss_mb(0);
             trim_working_set();
@@ -412,7 +411,7 @@ class WebViewDesktopApp {
         if (wv_) {
             ICoreWebView2_3* wv3 = nullptr;
             if (SUCCEEDED(wv_->QueryInterface(IID_PPV_ARGS(&wv3))) && wv3) {
-                wv3->TrySuspend(make_wv2_handler<ICoreWebView2TrySuspendCompletedHandler>(
+                wv3->TrySuspend(make_wv2_handler<ICoreWebView2TrySuspendCompletedHandler, HRESULT, BOOL>(
                     [](HRESULT, BOOL) -> HRESULT { return S_OK; }));
                 wv3->Release();
             }
@@ -443,7 +442,7 @@ class WebViewDesktopApp {
         auto udata = (app_paths().app_dir / "WebView2Cache").wstring();
         CreateCoreWebView2EnvironmentWithOptions(
             nullptr, udata.c_str(), nullptr,
-            make_wv2_handler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+            make_wv2_handler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
                 [this](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
                     if (FAILED(hr) || !env) {
                         log_hub().log("ERROR", "gui", "WebView2 environment creation failed (hr=" + std::to_string(hr) + ")");
@@ -453,7 +452,7 @@ class WebViewDesktopApp {
                     wv_env_->AddRef();
                     env->CreateCoreWebView2Controller(
                         hwnd_,
-                        make_wv2_handler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                        make_wv2_handler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
                             [this](HRESULT hr2, ICoreWebView2Controller* ctrl) -> HRESULT {
                                 if (FAILED(hr2) || !ctrl) {
                                     log_hub().log("ERROR", "gui", "WebView2 controller creation failed");
@@ -487,7 +486,7 @@ class WebViewDesktopApp {
                                     // Pure in-memory resource serving on https://wir.local/* (0 TCP sockets!)
                                     wv_->AddWebResourceRequestedFilter(L"https://wir.local/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
                                     wv_->add_WebResourceRequested(
-                                        make_wv2_handler<ICoreWebView2WebResourceRequestedEventHandler>(
+                                        make_wv2_handler<ICoreWebView2WebResourceRequestedEventHandler, ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs*>(
                                             [this](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
                                                 IStream* stream = SHCreateMemStream(
                                                     reinterpret_cast<const BYTE*>(EMBEDDED_UI_HTML.data()),
@@ -506,7 +505,7 @@ class WebViewDesktopApp {
                                         &tok_res_);
 
                                     wv_->add_WebMessageReceived(
-                                        make_wv2_handler<ICoreWebView2WebMessageReceivedEventHandler>(
+                                        make_wv2_handler<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>(
                                             [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
                                                 LPWSTR raw = nullptr;
                                                 if (SUCCEEDED(args->get_WebMessageAsJson(&raw)) && raw) {
@@ -574,7 +573,7 @@ class WebViewDesktopApp {
                 return 0;
             }
             case WM_WIR_OPEN_DASH: {
-                self->dashboard_.open(self->cfg_, self->engine_.tools().ffmpeg);
+                self->dashboard_.open(self->cfg_, self->engine_.tools());
                 return 0;
             }
             case WM_WIR_PREV_TOAST: {
@@ -588,7 +587,7 @@ class WebViewDesktopApp {
                 self->apply_saved_settings(nc);
                 return 0;
             }
-            case WM_WIR_TRAY: {
+            case WM_WIR_TRAYICON: {
                 if (lp == WM_LBUTTONDBLCLK || lp == WM_LBUTTONUP) {
                     self->restore_from_tray();
                 } else if (lp == WM_RBUTTONUP) {
@@ -607,7 +606,7 @@ class WebViewDesktopApp {
                     if (cmd == 1001) self->restore_from_tray();
                     else if (cmd == 1002) self->handle_ui_message({{"action", "toggle_record"}});
                     else if (cmd == 1003) self->handle_ui_message({{"action", "save_clip"}});
-                    else if (cmd == 1004) self->dashboard_.open(self->cfg_, self->engine_.tools().ffmpeg);
+                    else if (cmd == 1004) self->dashboard_.open(self->cfg_, self->engine_.tools());
                     else if (cmd == 1005) DestroyWindow(hwnd);
                 }
                 return 0;
@@ -676,7 +675,7 @@ public:
         DwmSetWindowAttribute(hwnd_, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
 
         // Dual Icon: System Tray Icon
-        tray_.create(hwnd_, icon_sm_, L"Windows Instant Replay v6.0.0");
+        tray_.create(hwnd_, L"Windows Instant Replay v6.0.0 — Ready");
 
         // Register dashboard hotkey
         hotkeys_.set("dashboard", cfg_.value("dashboard_hotkey", std::string("alt+f9")), [this] {
