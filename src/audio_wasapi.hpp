@@ -20,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "json.hpp"
 #include "log.hpp"
 #include "win_platform.hpp"
 
@@ -37,6 +38,9 @@ namespace wir {
 struct AudioDeviceList {
     std::string default_device;
     std::vector<std::string> devices;
+    nlohmann::json to_json() const {
+        return {{"default", default_device}, {"devices", devices}};
+    }
 };
 
 struct AudioPumpStats {

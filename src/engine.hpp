@@ -346,6 +346,7 @@ inline nlohmann::json detect_gpus_and_encoders(const std::string& ffmpeg_bin) {
 // 1:1 Programmatic Parity: Test capture now (3 s)
 inline nlohmann::json test_capture_now(const nlohmann::json& cfg, const std::string& ffmpeg_bin) {
 #ifdef WIR_HAS_LIBAV
+    {
     (void)ffmpeg_bin;
     auto t0 = std::chrono::steady_clock::now();
     NativeScreenCapturer cap;
@@ -367,6 +368,7 @@ inline nlohmann::json test_capture_now(const nlohmann::json& cfg, const std::str
                           std::to_string(elapsed).substr(0, 4) + " s")
                        : "Screen capture unavailable (desktop may be locked)"}
     };
+    }
 #endif
     if (ffmpeg_bin.empty()) return {{"ok", false}, {"error", "FFmpeg not found"}};
     std::string cap = cfg.value("capture", std::string("ddagrab"));
@@ -405,6 +407,7 @@ inline nlohmann::json test_capture_now(const nlohmann::json& cfg, const std::str
 // 1:1 Programmatic Parity: Test video + audio + segment codecs together
 inline nlohmann::json test_codecs_together(const nlohmann::json& cfg, const std::string& ffmpeg_bin) {
 #ifdef WIR_HAS_LIBAV
+    {
     (void)ffmpeg_bin;
     std::string venc = cfg.value("video_encoder", std::string("libx264"));
     std::string aenc = cfg.value("audio_codec", std::string("aac"));
@@ -418,6 +421,7 @@ inline nlohmann::json test_codecs_together(const nlohmann::json& cfg, const std:
         {"video", venc}, {"audio", aenc}, {"ring_format", rfmt},
         {"message", res.value("summary", res.value("error", std::string("Codec test failed")))}
     };
+    }
 #endif
     if (ffmpeg_bin.empty()) return {{"ok", false}, {"error", "FFmpeg not found"}};
     auto warns = command_warnings(cfg);
@@ -481,9 +485,6 @@ class ProcessWatcher {
     mutable std::mutex mu_;
     nlohmann::json cfg_;
     std::atomic<bool> running_{false};
-    std::atomic<bool> session_locked_{false};
-    std::atomic<uint64_t> live_frames_{0};
-    std::thread capture_th_;
     std::thread th_;
     std::string active_match_;
     std::string active_profile_name_;
@@ -616,6 +617,9 @@ class ReplayEngine {
     std::string state_msg_;
     std::atomic<bool> running_{false};
     std::unique_ptr<ClockRing> ring_;
+    std::atomic<bool> session_locked_{false};
+    std::atomic<uint64_t> live_frames_{0};
+    std::thread capture_th_;
     WasapiLoopbackCapturer audio_;
     std::thread reader_th_;
     std::thread stderr_th_;
