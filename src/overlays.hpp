@@ -159,12 +159,12 @@ class NativeClipToast {
                 g.DrawString(p->hud_tag.c_str(), -1, &f_tag, rtag, &sfr, &cyan_br);
 
                 // Title & subtitle
-                Gdiplus::Font f_title(&ff, 11.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+                Gdiplus::Font f_title(&ff, 10.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
                 Gdiplus::Font f_sub(&ff, 9.2f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
                 Gdiplus::SolidBrush title_br(colorref_to_gdip(p->accent, 255));
                 Gdiplus::SolidBrush sub_br(Gdiplus::Color(255, 238, 242, 252));
 
-                Gdiplus::RectF rt(64.0f, 16.0f, static_cast<float>(w) - 216.0f, 26.0f);
+                Gdiplus::RectF rt(64.0f, 16.0f, static_cast<float>(w) - 162.0f, 26.0f);
                 Gdiplus::StringFormat sf;
                 sf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
                 sf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
@@ -288,7 +288,7 @@ public:
         tp.contour = turning_on ? RGB(0, 240, 255) : RGB(255, 0, 60);
         tp.alpha = static_cast<BYTE>(std::clamp(cfg.value("notifier_opacity", 0.95), 0.2, 1.0) * 255.0);
         tp.scanlines = cfg.value("gfx_scanlines", true);
-        tp.w = 390;
+        tp.w = 430;
         tp.h = 92;
         tp.duration_ms = override_ms > 0 ? override_ms : static_cast<int>(cfg.value("toggle_popup_duration", 2.0) * 1000.0);
         int margin = cfg.value("notifier_margin", 24);

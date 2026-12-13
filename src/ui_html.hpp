@@ -959,16 +959,21 @@ function renderHelpList() {
     `<button class="btn btn-sm ${state.helpCat===k?'btn-accent':'btn-ghost'}" onclick="state.helpCat='${k}';renderHelpList()">${lbl}</button>`
   ).join('');
   const q = (document.getElementById('helpSearch').value || '').toLowerCase();
-  const items = state.helpdata[state.helpCat] || [];
+  const raw = state.helpdata[state.helpCat] || {};
+  const entries = Array.isArray(raw) ? raw.map((v, i) => [v.name || String(i), v]) : Object.entries(raw);
   const list = document.getElementById('helpList');
-  list.innerHTML = items.filter(it => !q || JSON.stringify(it).toLowerCase().includes(q)).map(it => `
-    <div class="help-item">
+  list.innerHTML = entries.filter(([k, v]) => !q || (k + ' ' + JSON.stringify(v)).toLowerCase().includes(q)).map(([k, v]) => {
+    const arr = Array.isArray(v) ? v : [v.title||'', v.summary||v.desc||'', '', '', ''];
+    return `<div class="help-item">
       <div class="help-item-head">
-        <span class="help-code">${esc(it.name || it.id || '')}</span>
-        <span class="help-badge">${esc(it.badge || it.type || state.helpCat)}</span>
+        <span class="help-code">${esc(k)}</span>
+        <span class="help-badge">${esc(arr[0] || state.helpCat)}</span>
       </div>
-      <div class="help-desc">${esc(it.summary || it.desc || it.help || '')}</div>
-    </div>`).join('');
+      <div class="help-desc"><b>${esc(arr[1] || '')}</b>${arr[2] ? ' — <i>Best for:</i> ' + esc(arr[2]) : ''}</div>
+      ${arr[3] ? `<div class="help-desc" style="margin-top:4px;color:#8899b0;font-size:11.2px">${esc(arr[3])}</div>` : ''}
+      ${arr[4] ? `<div style="margin-top:5px;padding:4px 6px;border-radius:4px;background:#07080d;font-family:Consolas,monospace;font-size:10.8px;color:#00f0ff;word-break:break-all">${esc(arr[4])}</div>` : ''}
+    </div>`;
+  }).join('');
 }
 
 // Logs & Console
@@ -1070,10 +1075,14 @@ function handleHostMessage(msg) {
     if (msg.log_status && msg.log_status.generation !== state.logGen) {
       state.logGen = msg.log_status.generation;
       state.logs = [];
+      state.seenSeqs = new Set();
       state.lastSeq = 0;
     }
+    if (!state.seenSeqs) state.seenSeqs = new Set();
     if (msg.logs && msg.logs.length) {
       for (const e of msg.logs) {
+        if (state.seenSeqs.has(e.seq)) continue;
+        state.seenSeqs.add(e.seq);
         state.logs.push(e);
         if (e.seq > state.lastSeq) state.lastSeq = e.seq;
       }

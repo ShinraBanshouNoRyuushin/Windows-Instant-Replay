@@ -660,10 +660,18 @@ public:
         wc.lpszClassName = L"WIR_NativeDesktopMainWnd";
         RegisterClassExW(&wc);
 
+        RECT wa{0, 0, 1280, 820};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        int wa_w = wa.right - wa.left;
+        int wa_h = wa.bottom - wa.top;
+        int win_w = std::min(1280, std::max(860, wa_w - 16));
+        int win_h = std::min(820, std::max(620, wa_h - 16));
+        int win_x = wa.left + std::max(0, (wa_w - win_w) / 2);
+        int win_y = wa.top + std::max(0, (wa_h - win_h) / 2);
         hwnd_ = CreateWindowExW(
             0, wc.lpszClassName, L"Windows Instant Replay v6.0.0",
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1280, 820,
+            win_x, win_y, win_w, win_h,
             nullptr, nullptr, wc.hInstance, this);
         if (!hwnd_) {
             if (SUCCEEDED(hr_co)) CoUninitialize();
