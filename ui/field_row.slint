@@ -1,0 +1,293 @@
+import { Theme, FieldItem, CyberButton, CyberHelpBtn, CyberToggle } from "theme.slint";
+
+export component FieldRow inherits Rectangle {
+    in property <FieldItem> item;
+
+    callback text-edited(string, string);       // key, new_value
+    callback bool-toggled(string, bool);        // key, checked
+    callback open-dropdown(string);             // key
+    callback open-field-help(string);           // key
+    callback open-codec-help(string);           // category ("video", "audio", "segment", "ring", "capture")
+    callback test-codec(string);                // category
+    callback browse-path(string);               // key
+
+    height: 32px;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: stretch;
+
+        // Left label column (fixed width matching QFormLayout)
+        HorizontalLayout {
+            width: 175px;
+            alignment: start;
+            Text {
+                text: item.label + ":";
+                color: Theme.text;
+                font-size: 12px;
+                font-weight: 500;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // Right control column
+        if item.kind == "toggle": HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            alignment: start;
+            CyberToggle {
+                checked: item.checked;
+                toggled(v) => { root.bool-toggled(item.key, v); }
+            }
+            Text {
+                text: item.checked ? "Enabled" : "Disabled";
+                color: item.checked ? Theme.ok : Theme.muted;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            CyberHelpBtn {
+                y: 5px;
+                clicked => { root.open-field-help(item.key); }
+            }
+        }
+
+        if item.kind == "codec": HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            // EditableParamCombo / CodecCombo input + dropdown arrow
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 28px;
+                y: 2px;
+                background: Theme.input-bg;
+                border-color: Theme.border-dim;
+                border-width: 1px;
+                border-radius: 5px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 2px;
+                    spacing: 2px;
+                    TextInput {
+                        horizontal-stretch: 1;
+                        text: item.value;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => { root.text-edited(item.key, self.text); }
+                    }
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        y: 1px;
+                        border-radius: 4px;
+                        background: dd-ta1.has-hover ? Theme.btn-hover : #1a2232;
+                        Text {
+                            text: "▾";
+                            color: Theme.border;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        dd-ta1 := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-dropdown(item.key); }
+                        }
+                    }
+                }
+            }
+            CyberButton {
+                text: "Test";
+                height: 28px;
+                y: 2px;
+                clicked => { root.test-codec(item.codec-cat); }
+            }
+            CyberHelpBtn {
+                y: 5px;
+                clicked => { root.open-codec-help(item.codec-cat); }
+            }
+        }
+
+        if item.kind == "combo" || item.kind == "select": HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 28px;
+                y: 2px;
+                background: Theme.input-bg;
+                border-color: Theme.border-dim;
+                border-width: 1px;
+                border-radius: 5px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 2px;
+                    spacing: 2px;
+                    if item.kind == "combo": TextInput {
+                        horizontal-stretch: 1;
+                        text: item.value;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => { root.text-edited(item.key, self.text); }
+                    }
+                    if item.kind == "select": Rectangle {
+                        horizontal-stretch: 1;
+                        Text {
+                            x: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            text: item.value;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-dropdown(item.key); }
+                        }
+                    }
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        y: 1px;
+                        border-radius: 4px;
+                        background: dd-ta2.has-hover ? Theme.btn-hover : #1a2232;
+                        Text {
+                            text: "▾";
+                            color: Theme.border;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        dd-ta2 := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-dropdown(item.key); }
+                        }
+                    }
+                }
+            }
+            CyberHelpBtn {
+                y: 5px;
+                clicked => {
+                    if item.codec-cat != "" {
+                        root.open-codec-help(item.codec-cat);
+                    } else {
+                        root.open-field-help(item.key);
+                    }
+                }
+            }
+        }
+
+        if item.kind == "color": HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                y: 3px;
+                border-radius: 5px;
+                background: item.swatch-color;
+                border-width: 1px;
+                border-color: Theme.border;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 28px;
+                y: 2px;
+                background: Theme.input-bg;
+                border-color: Theme.border-dim;
+                border-width: 1px;
+                border-radius: 5px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    TextInput {
+                        text: item.value;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => { root.text-edited(item.key, self.text); }
+                    }
+                }
+            }
+            CyberHelpBtn {
+                y: 5px;
+                clicked => { root.open-field-help(item.key); }
+            }
+        }
+
+        if item.kind == "path": HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 28px;
+                y: 2px;
+                background: Theme.input-bg;
+                border-color: Theme.border-dim;
+                border-width: 1px;
+                border-radius: 5px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    TextInput {
+                        text: item.value;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => { root.text-edited(item.key, self.text); }
+                    }
+                }
+            }
+            CyberButton {
+                text: "Browse…";
+                height: 28px;
+                y: 2px;
+                clicked => { root.browse-path(item.key); }
+            }
+            CyberHelpBtn {
+                y: 5px;
+                clicked => { root.open-field-help(item.key); }
+            }
+        }
+
+        if item.kind != "toggle" && item.kind != "codec" && item.kind != "combo" && item.kind != "select" && item.kind != "color" && item.kind != "path": HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 28px;
+                y: 2px;
+                background: Theme.input-bg;
+                border-color: Theme.border-dim;
+                border-width: 1px;
+                border-radius: 5px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    TextInput {
+                        text: item.value;
+                        color: item.kind == "hotkey" ? Theme.accent : Theme.text;
+                        font-size: 12px;
+                        font-weight: item.kind == "hotkey" ? 700 : 400;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => { root.text-edited(item.key, self.text); }
+                    }
+                }
+            }
+            CyberHelpBtn {
+                y: 5px;
+                clicked => { root.open-field-help(item.key); }
+            }
+        }
+    }
+}

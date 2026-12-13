@@ -1,0 +1,206 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, HelpEntryItem, CyberButton } from "theme.slint";
+
+export component HelpDrawer inherits Rectangle {
+    in property <bool> open: false;
+    in property <[HelpEntryItem]> entries;
+    in-out property <string> active-category: "all";
+    in-out property <string> search-text: "";
+
+    callback close-requested();
+    callback category-selected(string);
+    callback search-changed(string);
+    callback use-codec(string, string); // category, codec_name
+
+    visible: root.open;
+    background: #05070cc8;
+
+    // Click backdrop to close
+    TouchArea {
+        clicked => { root.close-requested(); }
+    }
+
+    // Slide-out right panel
+    Rectangle {
+        x: parent.width - self.width;
+        y: 0px;
+        width: min(560px, parent.width - 40px);
+        height: parent.height;
+        background: #11141e;
+        border-color: Theme.border;
+        border-width: 1px;
+
+        // Absorb clicks inside panel
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            // Header
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Codec, Container & Capture Reference (50 Entries)";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                }
+                CyberButton {
+                    text: "✕ Close";
+                    variant: "danger";
+                    clicked => { root.close-requested(); }
+                }
+            }
+
+            // Category filter pills
+            HorizontalLayout {
+                spacing: 6px;
+                CyberButton { text: "All (50)"; checked: root.active-category == "all"; clicked => { root.active-category = "all"; root.category-selected("all"); } }
+                CyberButton { text: "Video (17)"; checked: root.active-category == "video"; clicked => { root.active-category = "video"; root.category-selected("video"); } }
+                CyberButton { text: "Audio (14)"; checked: root.active-category == "audio"; clicked => { root.active-category = "audio"; root.category-selected("audio"); } }
+                CyberButton { text: "Segment (11)"; checked: root.active-category == "segment"; clicked => { root.active-category = "segment"; root.category-selected("segment"); } }
+                CyberButton { text: "Ring (4)"; checked: root.active-category == "ring"; clicked => { root.active-category = "ring"; root.category-selected("ring"); } }
+                CyberButton { text: "Capture (4)"; checked: root.active-category == "capture"; clicked => { root.active-category = "capture"; root.category-selected("capture"); } }
+            }
+
+            // Search input
+            Rectangle {
+                height: 30px;
+                background: Theme.input-bg;
+                border-color: Theme.border-dim;
+                border-width: 1px;
+                border-radius: 6px;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    TextInput {
+                        text <=> root.search-text;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => { root.search-changed(self.text); }
+                    }
+                }
+                if root.search-text == "": Text {
+                    x: 10px;
+                    text: "Filter codecs, containers, or capture engines…";
+                    color: Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Scrollable entry list
+            ListView {
+                vertical-stretch: 1;
+                for e in root.entries: Rectangle {
+                    height: 92px;
+                    background: transparent;
+                    Rectangle {
+                        x: 0px;
+                        y: 3px;
+                        width: parent.width - 8px;
+                        height: 86px;
+                        background: #171b27;
+                        border-color: #293247;
+                        border-width: 1px;
+                        border-radius: 8px;
+                        VerticalLayout {
+                            padding: 9px;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: e.name;
+                                    color: Theme.ok;
+                                    font-family: "Consolas";
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    width: 64px;
+                                    height: 18px;
+                                    y: 2px;
+                                    border-radius: 4px;
+                                    background: e.is-hw ? #2a3a18 : #1d2638;
+                                    border-color: e.is-hw ? Theme.accent : #3a4660;
+                                    border-width: 1px;
+                                    Text {
+                                        text: e.is-hw ? "GPU HW" : e.category;
+                                        color: e.is-hw ? Theme.accent : Theme.muted;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                CyberButton {
+                                    text: "Use";
+                                    height: 24px;
+                                    variant: "primary";
+                                    clicked => { root.use-codec(e.category, e.name); }
+                                }
+                            }
+                            Text {
+                                text: e.summary;
+                                color: Theme.text;
+                                font-size: 11px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: e.details;
+                                color: Theme.muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Royalty-Free Attribution Badge ("Made with Slint")
+            Rectangle {
+                height: 44px;
+                background: #141c2c;
+                border-color: Theme.border;
+                border-width: 1px;
+                border-radius: 8px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        y: 17px;
+                        border-radius: 5px;
+                        background: Theme.accent;
+                    }
+                    Text {
+                        text: "Made with Slint";
+                        color: Theme.accent;
+                        font-size: 13px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Pure Native C++23 + Slint 1.19.1 UI • Zero WebView2 • Embedded libav* 9.1";
+                        color: Theme.muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}

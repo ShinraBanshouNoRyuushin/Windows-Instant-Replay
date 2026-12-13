@@ -1,0 +1,94 @@
+import { Theme, GroupSection, CyberButton } from "theme.slint";
+import { FieldRow } from "field_row.slint";
+
+export component GroupCard inherits Rectangle {
+    in property <GroupSection> section;
+
+    callback text-edited(string, string);
+    callback bool-toggled(string, bool);
+    callback open-dropdown(string);
+    callback open-field-help(string);
+    callback open-codec-help(string);
+    callback test-codec(string);
+    callback browse-path(string);
+    callback group-action(string);
+
+    background: Theme.panel;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: 8px;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+
+        // Group header matching QGroupBox::title
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                width: 4px;
+                height: 16px;
+                y: 2px;
+                border-radius: 2px;
+                background: Theme.border;
+            }
+            Text {
+                text: section.title;
+                color: Theme.group-title;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: #1b2436;
+        }
+
+        // All settings in this group
+        for f in section.fields: FieldRow {
+            item: f;
+            text-edited(k, v) => { root.text-edited(k, v); }
+            bool-toggled(k, b) => { root.bool-toggled(k, b); }
+            open-dropdown(k) => { root.open-dropdown(k); }
+            open-field-help(k) => { root.open-field-help(k); }
+            open-codec-help(c) => { root.open-codec-help(c); }
+            test-codec(c) => { root.test-codec(c); }
+            browse-path(k) => { root.browse-path(k); }
+        }
+
+        // Optional info / warning note box
+        if section.note-text != "": Rectangle {
+            background: section.note-kind == "warn" ? Theme.warn-bg : Theme.info-bg;
+            border-color: section.note-kind == "warn" ? Theme.warn-border : Theme.info-border;
+            border-width: 1px;
+            border-radius: 6px;
+            VerticalLayout {
+                padding: 8px;
+                Text {
+                    text: section.note-text;
+                    color: section.note-kind == "warn" ? Theme.warn-text : Theme.info-text;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // Optional group action buttons (e.g., Test capture now, Detect GPUs, Preview dashboard)
+        if section.action1-id != "": HorizontalLayout {
+            spacing: 8px;
+            padding-top: 4px;
+            alignment: start;
+            CyberButton {
+                text: section.action1-label;
+                clicked => { root.group-action(section.action1-id); }
+            }
+            if section.action2-id != "": CyberButton {
+                text: section.action2-label;
+                clicked => { root.group-action(section.action2-id); }
+            }
+        }
+    }
+}

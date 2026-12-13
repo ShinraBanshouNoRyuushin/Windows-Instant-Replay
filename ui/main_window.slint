@@ -1,0 +1,804 @@
+import { ScrollView, ListView } from "std-widgets.slint";
+import { Theme, GroupSection, DropdownChoice, HelpEntryItem, LogLineItem, CyberButton } from "theme.slint";
+import { GroupCard } from "group_card.slint";
+import { LogsTab } from "logs_tab.slint";
+import { HelpDrawer } from "help_drawer.slint";
+
+export component MainWindow inherits Window {
+    title: "Windows Instant Replay 9.0.0-cpp23";
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 620px;
+    min-height: 520px;
+    background: Theme.bg;
+
+    // Header & Telemetry properties
+    in-out property <bool> is-recording: false;
+    in-out property <string> status-pill-text: "OFF";
+    in-out property <string> telemetry-text: "Idle • 0.0 FPS • Buffer 0 s • 0.0 Mbps • RAM 18 MB • 0 HTTP";
+    in-out property <int> active-tab: 0; // 0=Media Metrics, 1=System Settings, 2=Logs and Console
+
+    // Data-driven 2-column group sections (100% 1:1 with pyir_gui.py)
+    in property <[GroupSection]> media-left-groups;
+    in property <[GroupSection]> media-right-groups;
+    in property <[GroupSection]> sys-left-groups;
+    in property <[GroupSection]> sys-right-groups;
+
+    // FFmpeg Commands preview/override (Group 6 of Media Metrics)
+    in-out property <string> record-cmd-preview: "";
+    in-out property <string> save-cmd-preview: "";
+
+    // Footer Save Bar
+    in-out property <string> save-status-text: "All settings saved.";
+    in-out property <bool> has-unsaved-changes: false;
+
+    // Logs Tab properties
+    in property <[LogLineItem]> log-lines;
+    in-out property <string> log-status-text: "0 lines shown";
+    in-out property <string> log-file-path: "logs/wcpp23_log_*.log";
+    in-out property <string> log-search-query: "";
+    in-out property <bool> log-auto-scroll: true;
+    in-out property <bool> log-filt-err: true;
+    in-out property <bool> log-filt-warn: true;
+    in-out property <bool> log-filt-info: true;
+    in-out property <bool> log-filt-trace: true;
+    in-out property <bool> log-exp-err: true;
+    in-out property <bool> log-exp-warn: true;
+    in-out property <bool> log-exp-info: true;
+    in-out property <bool> log-exp-trace: true;
+    in-out property <bool> log-exp-accumulated: false;
+    in-out property <bool> log-exp-archive-zip: false;
+
+    // Help Drawer (50 codec/capture entries)
+    in-out property <bool> help-drawer-open: false;
+    in property <[HelpEntryItem]> help-entries;
+    in-out property <string> help-category: "all";
+    in-out property <string> help-search: "";
+
+    // Floating Dropdown Popup (EditableParamCombo / CodecCombo / Select)
+    in-out property <bool> dropdown-open: false;
+    in-out property <string> dropdown-title: "";
+    in-out property <string> dropdown-key: "";
+    in property <[DropdownChoice]> dropdown-choices;
+
+    // Floating Interactive '?' Field Help Popover
+    in-out property <bool> field-help-open: false;
+    in-out property <string> field-help-title: "";
+    in-out property <string> field-help-key: "";
+    in-out property <string> field-help-body: "";
+    in-out property <string> field-help-meta: "";
+    in-out property <bool> field-help-restart: false;
+
+    // Floating Status/Result Banner
+    in-out property <string> banner-text: "";
+    in-out property <string> banner-kind: "info"; // "info", "warn", "err"
+
+    // Callbacks wired to C++23 SlintDesktopApp
+    callback toggle-recording();
+    callback save-clip-now();
+    callback open-dashboard();
+    callback save-settings();
+    callback revert-settings();
+    callback reset-defaults();
+    callback field-text-edited(string, string);
+    callback field-bool-toggled(string, bool);
+    callback field-open-dropdown(string);
+    callback dropdown-item-picked(string, string);
+    callback field-open-help(string);
+    callback codec-open-help(string);
+    callback codec-test(string);
+    callback browse-path(string);
+    callback group-action(string);
+    callback apply-cmd-override(string, string);
+    callback help-category-changed(string);
+    callback help-search-changed(string);
+    callback help-use-codec(string, string);
+    callback log-filter-changed();
+    callback log-search-changed(string);
+    callback log-export-clicked();
+    callback log-clear-view();
+    callback log-copy-visible();
+    callback log-open-file();
+    callback log-open-folder();
+    callback log-verify-integrity();
+    callback log-copy-diagnostics();
+    callback log-save-diagnostics-zip();
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        // ============================================================ HEADER
+        Rectangle {
+            background: Theme.panel;
+            border-color: Theme.border;
+            border-width: 1px;
+            border-radius: 10px;
+
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    // Custom Cyberpunk Replay Logo (matching _paint_logo)
+                    Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 7px;
+                        background: @linear-gradient(180deg, #2c3550 0%, #0f121a 100%);
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        Rectangle {
+                            x: 5px;
+                            y: 5px;
+                            width: 20px;
+                            height: 20px;
+                            border-radius: 10px;
+                            border-width: 2px;
+                            border-color: #8fb4ff;
+                            background: transparent;
+                        }
+                        Rectangle {
+                            x: 11px;
+                            y: 11px;
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: root.is-recording ? Theme.err : #ff4d5e;
+                        }
+                    }
+
+                    Text {
+                        text: "Instant Replay";
+                        color: #ffffff;
+                        font-size: 19px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+
+                    // Status Pill (OFF / RECORDING / SAVING)
+                    Rectangle {
+                        width: 96px;
+                        height: 24px;
+                        y: 3px;
+                        border-radius: 12px;
+                        background: root.is-recording ? #3a111c : #1d2129;
+                        border-width: 1px;
+                        border-color: root.is-recording ? Theme.err : #363c4e;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 6px;
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                y: 7px;
+                                border-radius: 4px;
+                                background: root.is-recording ? Theme.err : Theme.muted;
+                            }
+                            Text {
+                                text: root.status-pill-text;
+                                color: root.is-recording ? #ffffff : Theme.muted;
+                                font-size: 11px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Architecture Badge
+                    Rectangle {
+                        height: 22px;
+                        y: 4px;
+                        border-radius: 5px;
+                        background: #141c2c;
+                        border-width: 1px;
+                        border-color: #244a5e;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: "v9.0.0 C++23 • SLINT • LIBAV* 9.1";
+                                color: Theme.ok;
+                                font-family: "Consolas";
+                                font-size: 10px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    CyberButton {
+                        text: root.is-recording ? "Turn Off" : "Turn On";
+                        variant: root.is-recording ? "danger" : "primary";
+                        clicked => { root.toggle-recording(); }
+                    }
+                    CyberButton {
+                        text: "Save clip";
+                        clicked => { root.save-clip-now(); }
+                    }
+                    CyberButton {
+                        text: "Dashboard";
+                        clicked => { root.open-dashboard(); }
+                    }
+                    CyberButton {
+                        text: "? Help";
+                        checked: root.help-drawer-open;
+                        clicked => { root.help-drawer-open = !root.help-drawer-open; }
+                    }
+                }
+
+                // Telemetry line (exact 1:1 with pyir_gui.py self.live)
+                Text {
+                    text: root.telemetry-text;
+                    color: Theme.muted;
+                    font-family: "Consolas";
+                    font-size: 11px;
+                    overflow: elide;
+                }
+
+                // Optional inline banner
+                if root.banner-text != "": Rectangle {
+                    background: root.banner-kind == "err" ? Theme.err-bg
+                        : root.banner-kind == "warn" ? Theme.warn-bg
+                        : Theme.info-bg;
+                    border-color: root.banner-kind == "err" ? Theme.err-border
+                        : root.banner-kind == "warn" ? Theme.warn-border
+                        : Theme.info-border;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    HorizontalLayout {
+                        padding: 7px;
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.banner-text;
+                            color: root.banner-kind == "err" ? Theme.err-text
+                                : root.banner-kind == "warn" ? Theme.warn-text
+                                : Theme.info-text;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        CyberButton {
+                            text: "Dismiss";
+                            height: 24px;
+                            clicked => { root.banner-text = ""; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============================================================ TABS
+        VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            // Tab bar (exact 1:1 with QTabBar::tab)
+            HorizontalLayout {
+                spacing: 3px;
+                alignment: start;
+
+                for tab-spec[idx] in [
+                    { name: "Media Metrics" },
+                    { name: "System Settings" },
+                    { name: "Logs and Console" },
+                ]: Rectangle {
+                    height: 34px;
+                    min-width: 150px;
+                    border-top-left-radius: 8px;
+                    border-top-right-radius: 8px;
+                    background: root.active-tab == idx ? Theme.tab-active : Theme.tab-bg;
+                    border-width: 1px;
+                    border-color: root.active-tab == idx ? Theme.border : #252a38;
+
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        alignment: center;
+                        Text {
+                            text: tab-spec.name;
+                            color: root.active-tab == idx ? #ffffff : Theme.muted;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.active-tab = idx; }
+                    }
+                }
+            }
+
+            // Tab Pane (QTabWidget::pane)
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.panel;
+                border-color: Theme.border;
+                border-width: 1px;
+                border-radius: 8px;
+                clip: true;
+
+                // TAB 0: MEDIA METRICS (2-column responsive Cyberpunk grid)
+                if root.active-tab == 0: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: parent.width - 16px;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 10px;
+                        alignment: stretch;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 10px;
+                            alignment: start;
+                            for g in root.media-left-groups: GroupCard {
+                                section: g;
+                                text-edited(k, v) => { root.field-text-edited(k, v); }
+                                bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                                open-dropdown(k) => { root.field-open-dropdown(k); }
+                                open-field-help(k) => { root.field-open-help(k); }
+                                open-codec-help(c) => { root.codec-open-help(c); }
+                                test-codec(c) => { root.codec-test(c); }
+                                browse-path(k) => { root.browse-path(k); }
+                                group-action(a) => { root.group-action(a); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 10px;
+                            alignment: start;
+                            for g in root.media-right-groups: GroupCard {
+                                section: g;
+                                text-edited(k, v) => { root.field-text-edited(k, v); }
+                                bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                                open-dropdown(k) => { root.field-open-dropdown(k); }
+                                open-field-help(k) => { root.field-open-help(k); }
+                                open-codec-help(c) => { root.codec-open-help(c); }
+                                test-codec(c) => { root.codec-test(c); }
+                                browse-path(k) => { root.browse-path(k); }
+                                group-action(a) => { root.group-action(a); }
+                            }
+
+                            // Group 6: FFmpeg Commands (1:1 with pyir_gui.py g_cmd)
+                            Rectangle {
+                                background: Theme.panel;
+                                border-color: Theme.border;
+                                border-width: 1px;
+                                border-radius: 8px;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle { width: 4px; height: 16px; y: 2px; border-radius: 2px; background: Theme.border; }
+                                        Text { text: "FFmpeg / libav* commands"; color: Theme.group-title; font-size: 13px; font-weight: 700; }
+                                    }
+                                    Text {
+                                        text: "1) Recording pipeline command (runs continuously in-process via libav* 9.1):";
+                                        color: Theme.muted;
+                                        font-size: 11px;
+                                    }
+                                    Rectangle {
+                                        height: 54px;
+                                        background: Theme.input-bg;
+                                        border-color: Theme.border-dim;
+                                        border-width: 1px;
+                                        border-radius: 5px;
+                                        VerticalLayout {
+                                            padding: 6px;
+                                            TextInput {
+                                                text <=> root.record-cmd-preview;
+                                                color: Theme.ok;
+                                                font-family: "Consolas";
+                                                font-size: 11px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        text: "2) Save command (muxes buffered stream into final clip):";
+                                        color: Theme.muted;
+                                        font-size: 11px;
+                                    }
+                                    Rectangle {
+                                        height: 54px;
+                                        background: Theme.input-bg;
+                                        border-color: Theme.border-dim;
+                                        border-width: 1px;
+                                        border-radius: 5px;
+                                        VerticalLayout {
+                                            padding: 6px;
+                                            TextInput {
+                                                text <=> root.save-cmd-preview;
+                                                color: Theme.ok;
+                                                font-family: "Consolas";
+                                                font-size: 11px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        CyberButton {
+                                            text: "Apply record cmd to GUI";
+                                            clicked => { root.apply-cmd-override("record", root.record-cmd-preview); }
+                                        }
+                                        CyberButton {
+                                            text: "Apply save cmd to GUI";
+                                            clicked => { root.apply-cmd-override("save", root.save-cmd-preview); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 1: SYSTEM SETTINGS (2-column responsive Cyberpunk grid of all 11 groups)
+                if root.active-tab == 1: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: parent.width - 16px;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 10px;
+                        alignment: stretch;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 10px;
+                            alignment: start;
+                            for g in root.sys-left-groups: GroupCard {
+                                section: g;
+                                text-edited(k, v) => { root.field-text-edited(k, v); }
+                                bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                                open-dropdown(k) => { root.field-open-dropdown(k); }
+                                open-field-help(k) => { root.field-open-help(k); }
+                                open-codec-help(c) => { root.codec-open-help(c); }
+                                test-codec(c) => { root.codec-test(c); }
+                                browse-path(k) => { root.browse-path(k); }
+                                group-action(a) => { root.group-action(a); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 10px;
+                            alignment: start;
+                            for g in root.sys-right-groups: GroupCard {
+                                section: g;
+                                text-edited(k, v) => { root.field-text-edited(k, v); }
+                                bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                                open-dropdown(k) => { root.field-open-dropdown(k); }
+                                open-field-help(k) => { root.field-open-help(k); }
+                                open-codec-help(c) => { root.codec-open-help(c); }
+                                test-codec(c) => { root.codec-test(c); }
+                                browse-path(k) => { root.browse-path(k); }
+                                group-action(a) => { root.group-action(a); }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 2: LOGS AND CONSOLE
+                if root.active-tab == 2: LogsTab {
+                    width: parent.width;
+                    height: parent.height;
+                    log-lines: root.log-lines;
+                    status-text: root.log-status-text;
+                    log-file-path: root.log-file-path;
+                    search-query <=> root.log-search-query;
+                    auto-scroll <=> root.log-auto-scroll;
+                    filt-err <=> root.log-filt-err;
+                    filt-warn <=> root.log-filt-warn;
+                    filt-info <=> root.log-filt-info;
+                    filt-trace <=> root.log-filt-trace;
+                    exp-err <=> root.log-exp-err;
+                    exp-warn <=> root.log-exp-warn;
+                    exp-info <=> root.log-exp-info;
+                    exp-trace <=> root.log-exp-trace;
+                    exp-accumulated <=> root.log-exp-accumulated;
+                    exp-archive-zip <=> root.log-exp-archive-zip;
+                    filter-changed => { root.log-filter-changed(); }
+                    search-changed(q) => { root.log-search-changed(q); }
+                    export-logs-clicked => { root.log-export-clicked(); }
+                    clear-view => { root.log-clear-view(); }
+                    copy-visible => { root.log-copy-visible(); }
+                    open-log-file => { root.log-open-file(); }
+                    open-folder => { root.log-open-folder(); }
+                    verify-integrity => { root.log-verify-integrity(); }
+                    copy-diagnostics => { root.log-copy-diagnostics(); }
+                    save-diagnostics-zip => { root.log-save-diagnostics-zip(); }
+                }
+            }
+        }
+
+        // ============================================================ FOOTER SAVE BAR
+        Rectangle {
+            height: 44px;
+            background: Theme.panel;
+            border-color: Theme.border;
+            border-width: 1px;
+            border-radius: 10px;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+
+                Text {
+                    text: root.save-status-text;
+                    color: root.has-unsaved-changes ? Theme.accent : Theme.muted;
+                    font-size: 12px;
+                    font-weight: root.has-unsaved-changes ? 700 : 400;
+                    vertical-alignment: center;
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                // Clean Royalty-Free "Made with Slint" badge
+                Rectangle {
+                    height: 24px;
+                    y: 10px;
+                    border-radius: 12px;
+                    background: #141c2c;
+                    border-width: 1px;
+                    border-color: #2c4a66;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 5px;
+                        Rectangle { width: 7px; height: 7px; y: 8px; border-radius: 3.5px; background: Theme.accent; }
+                        Text {
+                            text: "Made with Slint";
+                            color: Theme.accent;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                CyberButton {
+                    y: 7px;
+                    text: "Reset defaults";
+                    clicked => { root.reset-defaults(); }
+                }
+                CyberButton {
+                    y: 7px;
+                    text: "Revert";
+                    clicked => { root.revert-settings(); }
+                }
+                CyberButton {
+                    y: 7px;
+                    text: "Save settings";
+                    variant: "primary";
+                    clicked => { root.save-settings(); }
+                }
+            }
+        }
+    }
+
+    // ============================================================ OVERLAY 1: FLOATING DROPDOWN POPUP
+    if root.dropdown-open: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #05070cb0;
+        TouchArea {
+            clicked => { root.dropdown-open = false; }
+        }
+        Rectangle {
+            width: min(460px, parent.width - 48px);
+            height: min(420px, parent.height - 80px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #141824;
+            border-color: Theme.border;
+            border-width: 2px;
+            border-radius: 10px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.dropdown-title;
+                        color: Theme.ok;
+                        font-size: 14px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    CyberButton {
+                        text: "✕";
+                        height: 26px;
+                        clicked => { root.dropdown-open = false; }
+                    }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for ch in root.dropdown-choices: Rectangle {
+                        height: 44px;
+                        background: transparent;
+                        Rectangle {
+                            y: 2px;
+                            width: parent.width - 6px;
+                            height: 40px;
+                            border-radius: 6px;
+                            background: ch.selected ? #1e355c : (ch-ta.has-hover ? #232a3e : #191e2c);
+                            border-width: 1px;
+                            border-color: ch.selected ? Theme.border : #2a3248;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                Text {
+                                    text: ch.value == "" ? "(default / empty)" : ch.value;
+                                    color: ch.selected ? Theme.accent : Theme.text;
+                                    font-family: "Consolas";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                if ch.is-hw: Rectangle {
+                                    width: 44px;
+                                    height: 18px;
+                                    y: 11px;
+                                    border-radius: 4px;
+                                    background: #2e3b14;
+                                    border-color: Theme.accent;
+                                    border-width: 1px;
+                                    Text {
+                                        text: "HW";
+                                        color: Theme.accent;
+                                        font-size: 10px;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: ch.description;
+                                    color: Theme.muted;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            ch-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.dropdown-open = false;
+                                    root.dropdown-item-picked(root.dropdown-key, ch.value);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================ OVERLAY 2: INTERACTIVE '?' FIELD HELP POPOVER
+    if root.field-help-open: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #05070cb0;
+        TouchArea {
+            clicked => { root.field-help-open = false; }
+        }
+        Rectangle {
+            width: min(480px, parent.width - 48px);
+            height: 240px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #141824;
+            border-color: Theme.border;
+            border-width: 2px;
+            border-radius: 10px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "?  " + root.field-help-title;
+                        color: Theme.ok;
+                        font-size: 15px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    if root.field-help-restart: Rectangle {
+                        width: 120px;
+                        height: 22px;
+                        y: 2px;
+                        border-radius: 5px;
+                        background: Theme.warn-bg;
+                        border-color: Theme.warn-border;
+                        border-width: 1px;
+                        Text {
+                            text: "Restarts capture";
+                            color: Theme.warn-text;
+                            font-size: 10px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    CyberButton {
+                        text: "✕";
+                        height: 26px;
+                        clicked => { root.field-help-open = false; }
+                    }
+                }
+                Text {
+                    text: "Setting key: " + root.field-help-key;
+                    color: Theme.accent;
+                    font-family: "Consolas";
+                    font-size: 11px;
+                }
+                Text {
+                    vertical-stretch: 1;
+                    text: root.field-help-body;
+                    color: Theme.text;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    height: 36px;
+                    background: Theme.info-bg;
+                    border-color: Theme.info-border;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: root.field-help-meta;
+                            color: Theme.info-text;
+                            font-family: "Consolas";
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ============================================================ OVERLAY 3: SLIDE-OUT HELP DRAWER
+    HelpDrawer {
+        width: parent.width;
+        height: parent.height;
+        open: root.help-drawer-open;
+        entries: root.help-entries;
+        active-category <=> root.help-category;
+        search-text <=> root.help-search;
+        close-requested => { root.help-drawer-open = false; }
+        category-selected(cat) => { root.help-category-changed(cat); }
+        search-changed(q) => { root.help-search-changed(q); }
+        use-codec(cat, name) => {
+            root.help-drawer-open = false;
+            root.help-use-codec(cat, name);
+        }
+    }
+}

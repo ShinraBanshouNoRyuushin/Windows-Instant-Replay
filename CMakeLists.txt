@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(WindowsInstantReplay VERSION 8.0.0 LANGUAGES CXX)
+project(WindowsInstantReplay VERSION 9.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,6 +17,12 @@ if(WIN32)
     )
 endif()
 
+# Official Slint C++ SDK (zero WebView2, zero browser subprocesses)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/slint")
+    list(PREPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/slint")
+endif()
+find_package(Slint CONFIG REQUIRED)
+
 set(SOURCES
     src/main.cpp
 )
@@ -26,33 +32,15 @@ if(WIN32)
 endif()
 
 add_executable(WindowsInstantReplay WIN32 ${SOURCES})
+slint_target_sources(WindowsInstantReplay ui/main_window.slint)
 
 target_include_directories(WindowsInstantReplay PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 
-# Optional/Recommended OS-Native Microsoft Edge WebView2 SDK (downloaded in CI or local third_party/webview2)
-set(WEBVIEW2_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2")
-if(WIN32 AND EXISTS "${WEBVIEW2_ROOT}/build/native/include/WebView2.h")
-    message(STATUS "Found Microsoft Edge WebView2 SDK at ${WEBVIEW2_ROOT}")
-    target_include_directories(WindowsInstantReplay PRIVATE
-        "${WEBVIEW2_ROOT}/build/native/include"
-    )
-    target_compile_definitions(WindowsInstantReplay PRIVATE WIR_HAS_WEBVIEW2=1)
-    if(EXISTS "${WEBVIEW2_ROOT}/build/native/x64/WebView2LoaderStatic.lib")
-        target_link_libraries(WindowsInstantReplay PRIVATE
-            "${WEBVIEW2_ROOT}/build/native/x64/WebView2LoaderStatic.lib"
-        )
-        message(STATUS "Linking WebView2LoaderStatic.lib (single portable EXE, 0 extra DLLs)")
-    elseif(EXISTS "${WEBVIEW2_ROOT}/build/native/x64/WebView2Loader.dll.lib")
-        target_link_libraries(WindowsInstantReplay PRIVATE
-            "${WEBVIEW2_ROOT}/build/native/x64/WebView2Loader.dll.lib"
-        )
-    endif()
-else()
-    message(STATUS "WebView2 SDK not found in third_party/webview2; building with fallback")
-endif()
+target_link_libraries(WindowsInstantReplay PRIVATE Slint::Slint)
+target_compile_definitions(WindowsInstantReplay PRIVATE WIR_HAS_SLINT=1)
 
 # Embedded In-Process FFmpeg libav* Shared SDK (zero external ffmpeg.exe / ffprobe.exe)
 set(FFMPEG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg")

@@ -38,7 +38,7 @@ class SystemTrayIcon {
     NOTIFYICONDATAW nid_{};
     HICON icon_{nullptr};
     HWND owner_{nullptr};
-    std::wstring last_tooltip_{L"Windows Instant Replay v8.0.0 — Ready"};
+    std::wstring last_tooltip_{L"Windows Instant Replay v9.0.0 — Ready"};
     bool added_{false};
 #endif
 
@@ -72,7 +72,7 @@ public:
 #endif
     }
 
-    bool create(HWND owner_hwnd, const std::wstring& tooltip = L"Windows Instant Replay v8.0.0 — Ready") {
+    bool create(HWND owner_hwnd, const std::wstring& tooltip = L"Windows Instant Replay v9.0.0 — Ready") {
 #ifdef _WIN32
         log_hub().log("TRACE", "tray", "SystemTrayIcon::create() entered (owner=" +
                       std::to_string(reinterpret_cast<uintptr_t>(owner_hwnd)) + ")");

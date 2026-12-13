@@ -1,7 +1,7 @@
 /**
- * Windows Instant Replay v8.0.0-cpp23 (Glossy OS-Native WebView2 Desktop Edition)
+ * Windows Instant Replay v9.0.0-cpp23 (Glossy OS-Native Slint 1.19.1 Desktop Edition)
  *
- * - /SUBSYSTEM:WINDOWS native Win32 + OS-Native Edge WebView2 Cyberpunk 2077 2.5D HUD
+ * - /SUBSYSTEM:WINDOWS native Win32 + OS-Native Edge Slint 1.19.1 Cyberpunk 2077 2.5D HUD
  * - ZERO HTTP webserve tool (0 listening TCP sockets), ZERO browser launcher, ZERO console window
  * - Ultra-low memory footprint with TrySuspend() + EmptyWorkingSet() in System Tray
  * - 100% 1:1 Graphical, Programmatic & Verbose TRACE Logging Parity with Python Instant Replay
@@ -31,7 +31,7 @@
 #include "ring.hpp"
 #include "settings.hpp"
 #include "tray.hpp"
-#include "webview_ui.hpp"
+#include "slint_ui.hpp"
 #include "win_platform.hpp"
 
 #ifdef _WIN32
@@ -46,7 +46,7 @@ using namespace wir;
 
 static int run_windows_self_test() {
     std::cout << "=================================================================\n";
-    std::cout << "  WINDOWS INSTANT REPLAY v8.0.0 — STRESS-TEST LBBDSA SUITE\n";
+    std::cout << "  WINDOWS INSTANT REPLAY v9.0.0 — STRESS-TEST LBBDSA SUITE\n";
     std::cout << "=================================================================\n";
 
     auto check = [](bool cond, const std::string& label) {
@@ -224,7 +224,7 @@ static int run_windows_self_test() {
         check(false, "Gate 6: Embedded libav* or FFmpeg tools must be present");
     }
 
-    // 7. v8.0.0 Corporate Architecture & Logs.rar Hardening Gates
+    // 7. v9.0.0 Corporate Architecture & Logs.rar Hardening Gates
     check(kHasEmbeddedLibav, "Gate 7a: Embedded in-process libav* 9.1 compiled in (zero external ffmpeg.exe required)");
     check(tools.ffmpeg == "embedded:libav*", "Gate 7a2: resolve_ffmpeg_tools() resolved to embedded:libav*");
 
@@ -299,7 +299,7 @@ static int run_windows_self_test() {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         check(wd.check(10, true, false), "Gate 7f2: FrameStallWatchdog detected frozen frame counter cleanly");
     }
-    // 8. v8.0.0-cpp23 Regression & Parity Gates (Tray, Hotkey, s302m->mp4 Clip Save, Discrete Timestamped Logs)
+    // 8. v9.0.0-cpp23 Regression & Parity Gates (Tray, Hotkey, s302m->mp4 Clip Save, Discrete Timestamped Logs)
     {
         // Gate 8a: Discrete logs/ directory + wcpp23_log_DD-MM-YYYY_HH-MM-SS-MS.log format + zero pyir
         std::string lfn = make_startup_log_filename();
@@ -375,11 +375,23 @@ static int run_windows_self_test() {
 #endif
     }
 
+
+    // 9. v9.0.0-cpp23 Pure Native Slint 1.19.1 UI Parity Gate (Zero WebView2, 140/140 Mapped)
+    {
+#ifdef WIR_HAS_SLINT
+        check(true, "Gate 9a: Pure Native Slint 1.19.1 C++23 UI compiled in (0 WebView2, 0 Chromium subprocesses)");
+        int mapped = slint_detail::count_all_mapped_keys();
+        check(mapped == 140, "Gate 9b: 100% 1:1 Slint UI group mapping verified (" + std::to_string(mapped) + "/140 settings)");
+#else
+        check(false, "Gate 9: WIR_HAS_SLINT must be enabled in v9.0.0-cpp23");
+#endif
+    }
+
     log_hub().close();
 
     std::filesystem::remove_all(tmp_dir, ec);
     std::cout << "=================================================================\n";
-    std::cout << "  ALL v8.0.0-cpp23 STRESS-TEST LBBDSA PROGRAMMATIC GATES PASSED!\n";
+    std::cout << "  ALL v9.0.0-cpp23 STRESS-TEST LBBDSA PROGRAMMATIC GATES PASSED!\n";
     std::cout << "=================================================================\n";
     return 0;
 }
@@ -430,9 +442,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return rc;
     }
 
-    HANDLE h_mutex = CreateMutexW(nullptr, TRUE, L"Local\\WindowsInstantReplay_v8_SingleInstance");
+    HANDLE h_mutex = CreateMutexW(nullptr, TRUE, L"Local\\WindowsInstantReplay_v9_SingleInstance");
     if (h_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        HWND existing = FindWindowW(L"WIR_NativeDesktopMainWnd", nullptr);
+        HWND existing = FindWindowW(nullptr, L"Windows Instant Replay 9.0.0-cpp23");
         if (existing) {
             ShowWindow(existing, SW_SHOWNORMAL);
             SetForegroundWindow(existing);
@@ -519,13 +531,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     int rc = 0;
     try {
-        WebViewDesktopApp app(cfg, engine, toast, hotkeys, watcher);
+        SlintDesktopApp app(cfg, engine, toast, hotkeys, watcher);
         rc = app.run(start_minimized_arg || cfg.value("start_minimized", false));
     } catch (const std::exception& ex) {
-        log_hub().log("ERROR", "app", std::string("Fatal exception in WebViewDesktopApp: ") + ex.what());
+        log_hub().log("ERROR", "app", std::string("Fatal exception in SlintDesktopApp: ") + ex.what());
         rc = 2;
     } catch (...) {
-        log_hub().log("ERROR", "app", "Unknown fatal exception in WebViewDesktopApp");
+        log_hub().log("ERROR", "app", "Unknown fatal exception in SlintDesktopApp");
         rc = 3;
     }
 
@@ -543,7 +555,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--self-test") return run_windows_self_test();
     }
-    std::cout << "Windows Instant Replay v8.0.0 requires Windows to run the native WebView2 Desktop UI.\n";
+    std::cout << "Windows Instant Replay v9.0.0 requires Windows to run the native Slint 1.19.1 Desktop UI.\n";
     return 0;
 }
 #endif

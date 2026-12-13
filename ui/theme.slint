@@ -1,0 +1,195 @@
+// Cyberpunk 2077 2.5D HUD Theme & Shared Structs (100% 1:1 with Python Instant Replay pyir_widgets.py)
+
+export global Theme {
+    out property <color> bg: #0a0b10;
+    out property <color> panel: #11131c;
+    out property <color> panel-alt: #151824;
+    out property <color> input-bg: #0d1018;
+    out property <color> border: #00f0ff;
+    out property <color> border-dim: #1d4e5a;
+    out property <color> text: #f2f5fa;
+    out property <color> muted: #8899b0;
+    out property <color> group-title: #b9c1d6;
+    out property <color> accent: #fcee0a;
+    out property <color> ok: #00f0ff;
+    out property <color> warn: #fcee0a;
+    out property <color> err: #ff003c;
+
+    out property <color> btn-bg: #262b38;
+    out property <color> btn-border: #363c4e;
+    out property <color> btn-hover: #313850;
+    out property <color> btn-pressed: #232838;
+
+    out property <color> primary-bg: #3569dc;
+    out property <color> primary-border: #4f82f5;
+    out property <color> primary-hover: #4478ee;
+
+    out property <color> danger-bg: #9c3140;
+    out property <color> danger-border: #c0475a;
+    out property <color> danger-hover: #b53a4c;
+
+    out property <color> tab-bg: #1d2129;
+    out property <color> tab-active: #2a3144;
+
+    out property <color> info-bg: #1c2536;
+    out property <color> info-border: #2f4366;
+    out property <color> info-text: #9cb7e8;
+
+    out property <color> warn-bg: #3a2f1a;
+    out property <color> warn-border: #6b5527;
+    out property <color> warn-text: #fcee0a;
+
+    out property <color> err-bg: #3a1d22;
+    out property <color> err-border: #7a2f3a;
+    out property <color> err-text: #ff9aa6;
+}
+
+export struct FieldItem {
+    key: string,
+    label: string,
+    kind: string,         // "toggle", "codec", "combo", "select", "color", "path", "hotkey", "text"
+    value: string,
+    checked: bool,
+    help_text: string,
+    default_val: string,
+    restart_req: bool,
+    codec_cat: string,    // "video", "audio", "segment", "ring", "capture", or ""
+    swatch_color: color,
+    has_choices: bool,
+}
+
+export struct GroupSection {
+    id: string,
+    title: string,
+    note_text: string,
+    note_kind: string,    // "", "info", "warn"
+    action1_id: string,
+    action1_label: string,
+    action2_id: string,
+    action2_label: string,
+    fields: [FieldItem],
+}
+
+export struct DropdownChoice {
+    value: string,
+    description: string,
+    is_hw: bool,
+    selected: bool,
+}
+
+export struct HelpEntryItem {
+    category: string,
+    name: string,
+    summary: string,
+    details: string,
+    is_hw: bool,
+}
+
+export struct LogLineItem {
+    timestamp: string,
+    level: string,
+    source: string,
+    message: string,
+    level_color: color,
+}
+
+export component CyberButton inherits Rectangle {
+    in property <string> text;
+    in property <string> variant: "default"; // "default", "primary", "danger", "accent"
+    in property <bool> enabled: true;
+    in property <bool> checked: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 6px;
+    border-width: 1px;
+    background: !enabled ? #1c1f28
+        : variant == "primary" ? (ta.pressed ? #2a55b8 : ta.has-hover ? Theme.primary-hover : Theme.primary-bg)
+        : variant == "danger"  ? (ta.pressed ? #822634 : ta.has-hover ? Theme.danger-hover  : Theme.danger-bg)
+        : variant == "accent"  ? (ta.pressed ? #d9cc00 : ta.has-hover ? #fff44f : Theme.accent)
+        : checked              ? #2f4a86
+        : (ta.pressed ? Theme.btn-pressed : ta.has-hover ? Theme.btn-hover : Theme.btn-bg);
+    border-color: !enabled ? #2a2e3a
+        : variant == "primary" ? Theme.primary-border
+        : variant == "danger"  ? Theme.danger-border
+        : variant == "accent"  ? Theme.accent
+        : checked              ? Theme.primary-border
+        : Theme.btn-border;
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: !root.enabled ? #667080
+                : root.variant == "accent" ? #0a0b10
+                : (root.variant == "primary" || root.variant == "danger") ? #ffffff
+                : Theme.text;
+            font-size: 12px;
+            font-weight: (root.variant == "primary" || root.variant == "danger" || root.variant == "accent") ? 700 : 600;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component CyberHelpBtn inherits Rectangle {
+    callback clicked();
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    border-width: 1px;
+    background: ta.pressed ? #2a55b8 : ta.has-hover ? Theme.primary-bg : #2a3144;
+    border-color: ta.has-hover ? Theme.border : Theme.primary-border;
+
+    Text {
+        text: "?";
+        color: ta.has-hover ? #ffffff : #cfe0ff;
+        font-size: 12px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component CyberToggle inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    border-width: 1px;
+    background: checked ? #0c4b5c : #1d2129;
+    border-color: checked ? Theme.border : #363c4e;
+
+    Rectangle {
+        x: root.checked ? 20px : 3px;
+        y: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.checked ? Theme.border : #8899b0;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}

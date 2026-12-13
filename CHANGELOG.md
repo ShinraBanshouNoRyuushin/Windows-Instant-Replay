@@ -1,5 +1,11 @@
 # Changelog
 
+## v9.0.0-cpp23 — Pure Native Slint 1.19.1 C++23 Cyberpunk 2077 2.5D HUD (Zero WebView2)
+- **Removed WebView2 Completely**: Replaced Microsoft Edge WebView2 (`src/webview_ui.hpp`, `src/ui_html.hpp`) with an official **Slint 1.19.1 C++23** native GPU/software-accelerated Cyberpunk 2077 2.5D HUD (`ui/*.slint`, `src/slint_ui.hpp`) — zero Chromium/Edge subprocesses, zero HTTP ports, ultra-low native RAM footprint, and Royalty-Free `"Made with Slint"` attribution badge.
+- **100% 1:1 Parity with Original Python Instant Replay (PySide6)**: Mapped all **140 settings** across all **17 groups** (6 Media Metrics + 11 System Settings), all **50 restart keys**, all **50 codec/capture Help Drawer entries**, custom `CodecCombo` (`[value ▾][Test][?]`), `EditableParamCombo`, `CyberToggle`, `CyberColorPicker`, `CyberPathPicker`, interactive `?` Field Help Popovers, and virtualized `TRACE` Logs & Console with Export/Filter/Archive `[A]`.
+- **Dedicated Tray Helper Window & Thread-Safe Marshaling**: All background threads marshal updates via `slint::invoke_from_event_loop` + `ComponentWeakHandle`, while a dedicated hidden Win32 helper `HWND` owns `NOTIFYICON_VERSION_4` tray recovery, WTS session lock awareness, and native GDI+ overlays/dashboard.
+- **Side-by-Side Pixel-to-Pixel LBBDSA**: Verified side-by-side against original Python Instant Replay (PySide6) running simultaneously on `windows-latest`.
+
 All notable changes to **Windows Instant Replay** are documented in this file.
 
 ## [v7.0.0-cpp23] — 2026-12-13

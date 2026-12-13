@@ -1,4 +1,4 @@
-name: Build, Stress-Test LBBDSA & Release (v8.0.0 C++23 Embedded libav*)
+name: Build, Side-by-Side Pixel LBBDSA & Release (v9.0.0 C++23 + Slint 1.19.1)
 
 on:
   push:
@@ -17,25 +17,33 @@ concurrency:
 
 jobs:
   build-lbbdsa-windows:
-    name: Windows x64 C++23 Embedded libav* Build + Clean-Room Unpack LBBDSA
+    name: Windows x64 C++23 + Slint 1.19.1 Build & Side-by-Side Python Comparison LBBDSA
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Download Microsoft.Web.WebView2 NuGet SDK (Static Loader)
+      - name: Download Official Slint 1.19.1 C++ MSVC x64 SDK (Zero WebView2)
         shell: pwsh
         run: |
-          $ver = "1.0.2903.40"
-          $nupkg = "$env:RUNNER_TEMP\webview2.nupkg"
-          $dest = "third_party/webview2"
+          $ver = "1.19.1"
+          $exe = "$env:RUNNER_TEMP\Slint-cpp-$ver-win64-MSVC-AMD64.exe"
+          $dest = Join-Path (Get-Location) "third_party\slint"
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$ver" -OutFile $nupkg
-          Expand-Archive -Path $nupkg -DestinationPath $dest -Force
-          if (!(Test-Path "$dest/build/native/include/WebView2.h")) { throw "WebView2.h missing!" }
-          if (!(Test-Path "$dest/build/native/x64/WebView2LoaderStatic.lib")) { throw "WebView2LoaderStatic.lib missing!" }
-          Write-Host "WebView2 SDK $ver installed to $dest"
+          Invoke-WebRequest -Uri "https://github.com/slint-ui/slint/releases/download/v$ver/Slint-cpp-$ver-win64-MSVC-AMD64.exe" -OutFile $exe
+          # NSIS silent install into third_party\slint (fallback to 7z if needed)
+          $p = Start-Process -FilePath $exe -ArgumentList "/S", "/D=$dest" -Wait -PassThru
+          if (!(Test-Path "$dest\lib\cmake\Slint\SlintConfig.cmake")) {
+            Write-Host "Silent install did not populate $dest (exit=$($p.ExitCode)); extracting with 7z..."
+            7z x -y "-o$dest" $exe | Out-Null
+          }
+          if (!(Test-Path "$dest\lib\cmake\Slint\SlintConfig.cmake")) {
+            Get-ChildItem -Recurse -Depth 3 $dest | Select-Object FullName
+            throw "SlintConfig.cmake missing in $dest!"
+          }
+          Write-Host "Slint C++ $ver SDK ready at $dest"
+          Get-ChildItem "$dest\bin" -ErrorAction SilentlyContinue | Select-Object Name, Length
 
       - name: Download Embedded FFmpeg 9.1 Shared SDK (libav* headers + MSVC .lib + runtime DLLs)
         shell: pwsh
@@ -53,25 +61,31 @@ jobs:
           Copy-Item -Recurse -Force "$root\bin" "$dest\bin"
           if (!(Test-Path "$dest/include/libavcodec/avcodec.h")) { throw "avcodec.h missing!" }
           if (!(Test-Path "$dest/lib/avcodec.lib")) { throw "avcodec.lib missing!" }
-          Get-ChildItem "$dest/bin/*.dll" | Select-Object Name, Length
 
-      - name: Configure CMake (MSVC x64 C++23 + WebView2 + Embedded libav*)
+      - name: Configure CMake (MSVC x64 C++23 + Slint 1.19.1 + Embedded libav*)
         shell: pwsh
         run: |
           cmake -S . -B build -A x64
 
-      - name: Build WindowsInstantReplay v8.0.0 (Release)
+      - name: Build WindowsInstantReplay v9.0.0 (Release)
         shell: pwsh
         run: |
           cmake --build build --config Release --parallel
 
-      - name: Package Portable Release ZIP (Zero External ffmpeg.exe / ffprobe.exe) + SHA256SUMS
+      - name: Package Portable Release ZIP (Zero WebView2, Zero External ffmpeg.exe) + SHA256SUMS
         shell: pwsh
         run: |
-          $stage = "release_stage/WindowsInstantReplay_v8.0.0_Cpp23_Win64"
+          $stage = "release_stage/WindowsInstantReplay_v9.0.0_Cpp23_Win64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "build/Release/WindowsInstantReplay.exe" "$stage/WindowsInstantReplay.exe"
-          # Bundle ONLY the 5 linked libav* runtime DLLs (NO ffmpeg.exe, NO ffprobe.exe, NO ffplay.exe, NO avfilter/avdevice)
+          # Bundle Slint C++ runtime DLL if present
+          Get-ChildItem "third_party/slint/bin/*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "$stage/$($_.Name)"
+          }
+          Get-ChildItem "build/Release/*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "$stage/$($_.Name)"
+          }
+          # Bundle ONLY the 5 linked libav* runtime DLLs (NO ffmpeg.exe, NO ffprobe.exe, NO WebView2)
           foreach ($pat in @("avcodec-*.dll", "avformat-*.dll", "avutil-*.dll", "swscale-*.dll", "swresample-*.dll")) {
             $matches = Get-ChildItem "third_party/ffmpeg/bin/$pat"
             if ($matches.Count -eq 0) { throw "Required runtime DLL missing: $pat" }
@@ -79,44 +93,51 @@ jobs:
           }
           if (Test-Path "$stage/ffmpeg.exe") { throw "ffmpeg.exe must NOT be bundled!" }
           if (Test-Path "$stage/ffprobe.exe") { throw "ffprobe.exe must NOT be bundled!" }
+          if (Test-Path "$stage/WebView2Loader.dll") { throw "WebView2Loader.dll must NOT be bundled!" }
           Copy-Item "README.md" "$stage/README.md"
           Copy-Item "LICENSE" "$stage/LICENSE"
           Copy-Item "CHANGELOG.md" "$stage/CHANGELOG.md"
           Get-ChildItem $stage | Format-Table Name, Length -AutoSize
-          Compress-Archive -Path "$stage/*" -DestinationPath "WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip" -Force
-          $zipSize = (Get-Item "WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip").Length
+          Compress-Archive -Path "$stage/*" -DestinationPath "WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip" -Force
+          $zipSize = (Get-Item "WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip").Length
           Write-Host ("Packaged ZIP size: {0:N2} MB ({1} bytes)" -f ($zipSize / 1MB), $zipSize)
-          $hash = (Get-FileHash "WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip" | Out-File -Encoding ascii "SHA256SUMS.txt"
+          $hash = (Get-FileHash "WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip" | Out-File -Encoding ascii "SHA256SUMS.txt"
           Get-Content "SHA256SUMS.txt"
 
-      - name: Install Python QA Dependencies (Pillow, numpy) + Runner MP4 Screen Recorder
+      - name: Checkout Original Python Instant Replay Reference (for Side-by-Side Open Comparison)
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip pillow numpy
+          git clone --depth 1 --branch python-instant-replay https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository.git pyir_reference
+
+      - name: Install Python QA Dependencies (Pillow, numpy, PySide6) + Runner MP4 Screen Recorder
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip pillow numpy PySide6
           if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
             choco install ffmpeg --no-progress -y
             $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
           }
 
-      - name: Packaged-Archive Clean-Room Unpack & Stress-Test LBBDSA (Zero External FFmpeg PATH)
+      - name: Packaged-Archive Clean-Room Unpack & Side-by-Side Pixel LBBDSA
         shell: pwsh
         run: |
-          $clean = "$env:RUNNER_TEMP\clean_unpack_v8"
+          $clean = "$env:RUNNER_TEMP\clean_unpack_v9"
           if (Test-Path $clean) { Remove-Item -Recurse -Force $clean }
           New-Item -ItemType Directory -Force -Path $clean | Out-Null
-          Expand-Archive -Path "WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip" -DestinationPath $clean -Force
+          Expand-Archive -Path "WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip" -DestinationPath $clean -Force
           $exe = Join-Path $clean "WindowsInstantReplay.exe"
-          python tests/windows_lbbdsa_desktop.py $exe lbbdsa_evidence
+          $pyir = Join-Path (Get-Location) "pyir_reference\apps\python-instant-replay\pyir_gui.py"
+          python tests/windows_lbbdsa_desktop.py $exe lbbdsa_evidence $pyir
 
       - name: Upload LBBDSA Evidence Artifact
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: lbbdsa-v8-evidence
+          name: lbbdsa-v9-evidence
           path: |
             lbbdsa_evidence/
-            WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip
+            WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip
             SHA256SUMS.txt
           retention-days: 14
 
@@ -125,6 +146,6 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip
+            WindowsInstantReplay_v9.0.0_Cpp23_Win64.zip
             SHA256SUMS.txt
           generate_release_notes: true
