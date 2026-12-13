@@ -158,10 +158,10 @@ class NativeDashboardWindow {
                     }
                     int f = decoded_frames_.fetch_add(1) + 1;
                     cur_sec_ = (pts_s > 0.0) ? pts_s : (static_cast<double>(f) / VID_FPS);
-                    if (hwnd_) PostMessageW(hwnd_, WM_APP + 101, 0, 0);
+                    if (hwnd_) if (IsWindow(hwnd_)) PostMessageW(hwnd_, WM_WIR_DASH_FRAME, 0, 0);
                 });
             playing_.store(false);
-            if (hwnd_) PostMessageW(hwnd_, WM_APP + 102, 0, 0);
+            if (hwnd_) if (IsWindow(hwnd_)) PostMessageW(hwnd_, WM_WIR_DASH_FRAME, 1, 0);
             return;
 #endif
             char ss_buf[32];
