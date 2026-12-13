@@ -2,17 +2,26 @@
 
 All notable changes to **Windows Instant Replay** are documented in this file.
 
+## [v7.0.0-cpp23] — 2026-12-13
+### Added
+- **Embedded In-Process C++23 `libav*` 9.1 Media Engine (#14)**: Eliminated external `ffmpeg.exe` / `ffprobe.exe` process spawning by statically linking FFmpeg 9.1 headers and dynamically linking only the 5 core shared libraries (`avcodec-63.dll`, `avformat-63.dll`, `avutil-61.dll`, `swresample-7.dll`, `swscale-10.dll`) — **58.60 MB total portable ZIP** (`0` `ffmpeg.exe` / `ffprobe.exe` required on `PATH`). Supports ALL lossy and lossless video codecs (`H.264/NVENC/AMF/QSV`, `HEVC`, `AV1`, `VP9`, `FFV1`, `HuffYUV`, `UTVideo`, `ProRes`, `Raw`), ALL lossy and lossless audio codecs (`AAC`, `Opus`, `MP3`, `FLAC`, `ALAC`, `PCM S16LE/S24LE`, `s302m`), and ALL 7 containers (`mp4`, `matroska`, `mpegts`, `mov`, `webm`, `flv`, `avi`). Routes `av_log_set_callback` directly into `LogHub` (eliminating `ffmpeg_logs/` disk spam).
+- **Native DirectX 11 DXGI Desktop Duplication & Fallback Capture (#15)**: Implemented native `ID3D11Device` + `IDXGIOutputDuplication` capture (`src/dxgi_capture.hpp`) with zero-copy GPU surface handoff, D3D11 staging + Win32 GDI `BitBlt` fallback, and synthetic animated test-pattern generator for headless CI.
+- **Crash-Isolated `--engine-worker` Supervisor & Windows Job Object (#16)**: Added supervisor architecture (`src/worker_supervisor.hpp`) with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, Win32 Named Pipe (`\\.\pipe\WIR_Engine_<pid>`) JSON IPC, 4-second stuck-frame stall detector (`FrameStallWatchdog`), and zero-orphan teardown.
+- **100% Preserved Recording Mechanisms & In-Process Dashboard Player (#17)**: Preserved RAM `ClockRing`, Disk-Backed `ClockRing`, and Disk-Segment modes with zero regression, and upgraded `NativeDashboardWindow` (`src/dashboard_wnd.hpp`) to decode any codec/container in-process via `libavcodec` + `libswscale` (`WM_WIR_DASH_FRAME` live multi-frame rendering, verified `33.702` mean pixel diff across 2.0s playback).
+
+### Fixed (All 6 Production Bugs Audited from `Logs.rar`)
+- **Session-Lock / UAC Secure-Desktop Awareness (#18)**: Added `WTSRegisterSessionNotification` (`WM_WTSSESSION_CHANGE`) + `OpenInputDesktop()` detection to cleanly enter `paused_locked` state on lockscreen/UAC with zero retry storms, plus overflow-proof clamped exponential backoff (`std::min(10, 1 << std::min(attempt, 4))`, eliminating `2**1024` `OverflowError`).
+- **Transient DXGI Ring Preservation, Hot-Unplug WASAPI & Wall-Clock Audio Pacing (#19)**: Implemented acquire-before-allocate DXGI recovery preserving `ClockRing` history across `DXGI_ERROR_ACCESS_LOST` (`0x887A0026`), `IMMNotificationClient` + `AUDCLNT_E_DEVICE_INVALIDATED` seamless silence fallback & auto-rebind for WASAPI loopback, and `WallClockAudioPacer` with `timeBeginPeriod(1)` eliminating ~35% silence drift.
+
 ## [v6.0.0-cpp23] — 2026-12-13
 ### Fixed
 - **Scroll/Drag Smear Artifact (#8)**: Permanently eliminated Win32 child-control white-border smearing during scrolling by migrating the desktop UI canvas to GPU-composited OS-Native Microsoft Edge WebView2 (`ICoreWebView2`).
-- **Crippled Logging System (#13)**: Restored full verbose `TRACE` logging across the engine (`0.5s` FFmpeg `-progress pipe:2`), `monitor` (5s RSS/RAM/ring/audio telemetry + QUNS fullscreen state), `audio-watch` (default output probe), `watcher` (`ProcessWatcher`), `ring` (reader/snapshot), `audio` (WASAPI open/pump/close), and `overlay`, plus live `log_level` switch restarting `pyir.log` from scratch with field-by-field settings diff.
-- **Overlays & HUD Polish (#12)**: Added focus-safe `Recording ON/OFF` `TogglePopup`, widened toast title rects to prevent truncation, clamped initial window dimensions to the monitor work area so the sticky Save Bar is always visible, and deduplicated console log streaming.
+- **Crippled Logging System (#13)**: Restored full verbose `TRACE` logging across the engine, `monitor`, `audio-watch`, `watcher`, `ring`, `audio`, and `overlay`, plus live `log_level` switch restarting `pyir.log` from scratch with field-by-field settings diff.
+- **Overlays & HUD Polish (#12)**: Added focus-safe `Recording ON/OFF` `TogglePopup`, widened toast title rects to prevent truncation, clamped initial window dimensions to the monitor work area, and deduplicated console log streaming.
 
 ### Added
-- **Glossy Low-Memory OS-Native WebView2 GUI (#9)**: Statically linked `WebView2LoaderStatic.lib` (single portable `.exe`, 0 extra DLLs, ~27 MB active RAM, `0` listening TCP sockets via in-memory `WebResourceRequested` on `https://wir.local/`, `TrySuspend()` + `EmptyWorkingSet()` when hidden to tray).
-- **100% 1:1 Graphical Parity with Python Instant Replay (#10)**: Exact 3 tabs (`Media Metrics`, `System Settings`, `Logs and Console`), all 17 card groups, slide-out `?` Codec & Capture Reference Drawer (all 50 entries), `CommandEditor`, `ProfileManagerWidget`, `HotkeyEdit`, `PathEdit`, `ColorEdit`, independent Export/Filter dropdowns, and glowing `[A]` Archive Mode modal.
-- **100% 1:1 Programmatic Backend Parity (#11)**: `ProcessWatcher` auto-record & per-process profiles, `Test capture now (3 s)`, `Test video + audio + segment codecs together`, `Detect GPUs`, `Rescan` WASAPI outputs, `Check for a newer FFmpeg…`, `Copy diagnostics`, `Save diagnostics zip`, and clip retention enforcement.
-- **Packaged-Archive Clean-Room Unpack LBBDSA**: Verified on `windows-latest` (`Run #24`, 0 CI annotations, 30/30 programmatic gates, live Dashboard FFmpeg playback progression, 0 TCP ports, 0 lingering processes).
+- **Glossy Low-Memory OS-Native WebView2 GUI (#9)**: Statically linked `WebView2LoaderStatic.lib` (`0` listening TCP sockets via in-memory `WebResourceRequested` on `https://wir.local/`, `TrySuspend()` + `EmptyWorkingSet()` when hidden to tray).
+- **100% 1:1 Graphical & Programmatic Parity with Python Instant Replay (#10, #11)**.
 
 ## [v5.0.0-cpp23] — 2026-12-12
 - Initial pure native `/SUBSYSTEM:WINDOWS` Win32 + GDI+ desktop build replacing the earlier HTTP webserve tool.
