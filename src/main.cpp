@@ -208,7 +208,7 @@ static int run_windows_self_test() {
         std::this_thread::sleep_for(std::chrono::milliseconds(3000));
         auto saved = eng.save_clip_now(2.0);
         eng.stop();
-        check(saved.value("ok", false), "Gate 6d: Instant clip saved from RAM ClockRing (" + saved.value("name", std::string("")) + ")");
+        check(saved.value("ok", false), "Gate 6d: Instant clip saved from RAM ClockRing (" + saved.value("name", saved.value("error", std::string(""))) + ")");
         double dur = probe_duration_seconds(tools.ffprobe, saved["path"].get<std::string>());
         check(dur >= 0.5, "Gate 6e: ffprobe verified playable saved MP4 clip duration=" + std::to_string(dur) + "s");
 

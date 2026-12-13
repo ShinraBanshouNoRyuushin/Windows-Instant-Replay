@@ -740,7 +740,7 @@ public:
             return false;
         }
 
-        constexpr int kIoBuf = 65536;
+        constexpr int kIoBuf = 188 * 16; // Exact 188-byte MPEG-TS packet alignment, low-latency flush to ClockRing
         uint8_t* io_buf = static_cast<uint8_t*>(av_malloc(kIoBuf));
 #if LIBAVFORMAT_VERSION_MAJOR >= 61
         auto wcb = [](void* opaque, const uint8_t* buf, int sz) -> int {
@@ -857,6 +857,7 @@ public:
             close();
             return false;
         }
+        avio_flush(fmt_ctx_->pb);
         header_written_ = true;
 
         vframe_ = av_frame_alloc();
@@ -974,6 +975,7 @@ private:
             av_packet_rescale_ts(pkt_, ctx->time_base, st->time_base);
             pkt_->stream_index = st->index;
             av_interleaved_write_frame(fmt_ctx_, pkt_);
+            avio_flush(fmt_ctx_->pb);
             av_packet_unref(pkt_);
         }
     }
