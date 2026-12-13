@@ -505,18 +505,93 @@ public:
     }
 
     void reconfigure(const std::string& level_name, const LogOptions& opts, bool restart_file) {
-        std::lock_guard<std::mutex> lk(mu_);
-        opts_ = opts;
-        level_name_ = level_name;
-        level_.store(level_from_name(level_name));
-        if (restart_file && fp_) {
-            std::fclose(fp_);
-            fp_ = nullptr;
-            open_file_locked(false);
-            ring_.clear();
-            per_level_.clear();
-            generation_++;
+        std::string old_lv;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            old_lv = level_name_;
+            opts_ = opts;
+            level_name_ = level_name;
+            level_.store(level_from_name(level_name));
+            if (restart_file) {
+                if (fp_) {
+                    std::fflush(fp_);
+                    std::fclose(fp_);
+                    fp_ = nullptr;
+                }
+                open_file_locked(false);
+                ring_.clear();
+                per_level_.clear();
+                counts_ = {{"TRACE", 0}, {"INFO", 0}, {"WARNING", 0}, {"ERROR", 0}};
+                generation_++;
+            }
         }
+        if (restart_file) {
+            log("INFO", "log", "log file restarted from scratch: logging level changed " + old_lv + " -> " + level_name);
+            log("TRACE", "log", "trace logging stream active (level=" + level_name + ", generation=" + std::to_string(generation_.load()) + ")");
+        }
+    }
+
+    int log_settings_diff(const nlohmann::json& old_cfg, const nlohmann::json& new_cfg) {
+        int changed = 0;
+        if (!old_cfg.is_object() || !new_cfg.is_object()) return 0;
+        for (auto it = new_cfg.begin(); it != new_cfg.end(); ++it) {
+            const std::string& k = it.key();
+            if (!old_cfg.contains(k) || old_cfg[k] != it.value()) {
+                std::string ov = old_cfg.contains(k) ? old_cfg[k].dump() : "<unset>";
+                std::string nv = it.value().dump();
+                if (ov.size() > 120) ov = ov.substr(0, 117) + "...";
+                if (nv.size() > 120) nv = nv.substr(0, 117) + "...";
+                log("INFO", "settings", "changed " + k + ": " + ov + " -> " + nv);
+                changed++;
+            }
+        }
+        log("TRACE", "settings", "settings diff complete (" + std::to_string(changed) + " changed key(s))");
+        return changed;
+    }
+
+    std::string build_diagnostics_text(const nlohmann::json& cfg, const nlohmann::json& status) const {
+        std::ostringstream oss;
+        oss << "=== Windows Instant Replay v6.0.0-cpp23 Diagnostics ===\n";
+        oss << "Timestamp: " << format_timestamp(now_epoch_seconds(), true) << "\n";
+        oss << "Log Status: " << status_json().dump(2) << "\n\n";
+        oss << "Engine Status: " << status.dump(2) << "\n\n";
+        oss << "Settings: " << cfg.dump(2) << "\n\n";
+        oss << "=== Recent Log Tail (last 200 lines) ===\n";
+        auto entries = snapshot({"ERROR", "WARNING", "INFO", "TRACE"});
+        size_t start = entries.size() > 200 ? entries.size() - 200 : 0;
+        for (size_t i = start; i < entries.size(); ++i) {
+            oss << format_disk_line(entries[i]);
+        }
+        return oss.str();
+    }
+
+    nlohmann::json save_diagnostics_zip(const std::filesystem::path& app_dir,
+                                        const nlohmann::json& cfg,
+                                        const nlohmann::json& status) const {
+        auto diag_dir = app_dir / "Log Exports";
+        std::error_code ec;
+        std::filesystem::create_directories(diag_dir, ec);
+        double now = now_epoch_seconds();
+        std::time_t secs = static_cast<std::time_t>(now);
+        std::tm lt{};
+#ifdef _WIN32
+        localtime_s(&lt, &secs);
+#else
+        localtime_r(&secs, &lt);
+#endif
+        char tbuf[64]{};
+        std::strftime(tbuf, sizeof(tbuf), "Diagnostics_%Y-%m-%d_%H-%M-%S.zip", &lt);
+        auto zpath = diag_dir / tbuf;
+        MiniZipWriter zw(zpath);
+        zw.add_entry("diagnostics.txt", build_diagnostics_text(cfg, status));
+        zw.add_entry("settings.json", cfg.dump(2));
+        zw.add_entry("engine_status.json", status.dump(2));
+        auto entries = snapshot({"ERROR", "WARNING", "INFO", "TRACE"});
+        std::ostringstream lss;
+        for (const auto& e : entries) lss << format_disk_line(e);
+        zw.add_entry("pyir_snapshot.log", lss.str());
+        zw.close();
+        return {{"ok", true}, {"path", zpath.string()}};
     }
 
     void flush_and_checkpoint() {

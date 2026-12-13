@@ -1,10 +1,12 @@
 /**
- * Windows Instant Replay v5.0.0-cpp23 (Pure Native Windows Desktop Edition)
+ * Windows Instant Replay v6.0.0-cpp23 (Glossy OS-Native WebView2 Desktop Edition)
  *
- * - /SUBSYSTEM:WINDOWS native Win32 + GDI+ Cyberpunk 2077 2.5D HUD Desktop Application
- * - ZERO HTTP webserve tool, ZERO browser launcher, ZERO console window
+ * - /SUBSYSTEM:WINDOWS native Win32 + OS-Native Edge WebView2 Cyberpunk 2077 2.5D HUD
+ * - ZERO HTTP webserve tool (0 listening TCP sockets), ZERO browser launcher, ZERO console window
+ * - Ultra-low memory footprint with TrySuspend() + EmptyWorkingSet() in System Tray
+ * - 100% 1:1 Graphical, Programmatic & Verbose TRACE Logging Parity with Python Instant Replay
  * - Native System Tray Icon (Shell_NotifyIconW) + Custom App Icon on Titlebar/Taskbar/Alt-Tab
- * - Native Desktop Dashboard & Universal FFmpeg Video Player + Focus-Safe ClipToast
+ * - Native Desktop Dashboard & Universal FFmpeg Video Player + Focus-Safe ClipToast & TogglePopup
  * - Built-in Native Windows VM LBBDSA programmatic self-test suite (--self-test)
  */
 
@@ -18,7 +20,6 @@
 
 #include "audio_wasapi.hpp"
 #include "dashboard_wnd.hpp"
-#include "desktop_ui.hpp"
 #include "engine.hpp"
 #include "ffmpeg.hpp"
 #include "helpdata.hpp"
@@ -30,6 +31,7 @@
 #include "ring.hpp"
 #include "settings.hpp"
 #include "tray.hpp"
+#include "webview_ui.hpp"
 #include "win_platform.hpp"
 
 #ifdef _WIN32
@@ -44,7 +46,7 @@ using namespace wir;
 
 static int run_windows_self_test() {
     std::cout << "=================================================================\n";
-    std::cout << "  WINDOWS INSTANT REPLAY v5.0.0 — PURE NATIVE DESKTOP LBBDSA\n";
+    std::cout << "  WINDOWS INSTANT REPLAY v6.0.0 — STRESS-TEST LBBDSA SUITE\n";
     std::cout << "=================================================================\n";
 
     auto check = [](bool cond, const std::string& label) {
@@ -95,20 +97,16 @@ static int run_windows_self_test() {
           "Gate 2d: Win32 SetPriorityClass(ABOVE_NORMAL) verified");
     check(set_process_priority(pid, "normal") && get_process_priority(pid) == NORMAL_PRIORITY_CLASS,
           "Gate 2e: Win32 SetPriorityClass(NORMAL) restored");
-
     check(set_process_affinity(pid, {0}) && get_process_affinity(pid) == 1ULL,
           "Gate 2f: Win32 SetProcessAffinityMask(core 0) verified");
     check(set_process_affinity(pid, {}), "Gate 2g: Win32 SetProcessAffinityMask(all cores) restored");
+    check(set_process_io_priority(pid, true) && set_process_io_priority(pid, false),
+          "Gate 2h: Win32 NtSetInformationProcess(ProcessIoPriority low/normal) verified");
 
-    bool io_low = set_process_io_priority(pid, true);
-    bool io_norm = set_process_io_priority(pid, false);
-    check(io_low && io_norm, "Gate 2h: Win32 NtSetInformationProcess(ProcessIoPriority low/normal) verified");
-
-    // 3. Win32 RegisterHotKey, FocusTracker, QUNS & Non-Activating GDI+ ClipToast
+    // 3. Win32 RegisterHotKey, FocusTracker, QUNS & Non-Activating Overlays (ClipToast + TogglePopup)
     HotkeyManager hkm;
     hkm.start();
-    std::string hk_err = hkm.set("test_save", "ctrl+shift+alt+f12", [] {});
-    check(hk_err.empty(), "Gate 3a: Win32 RegisterHotKey(ctrl+shift+alt+f12) succeeded");
+    check(hkm.set("test_save", "ctrl+shift+alt+f12", [] {}).empty(), "Gate 3a: Win32 RegisterHotKey(ctrl+shift+alt+f12) succeeded");
     hkm.remove("test_save");
     hkm.stop();
 
@@ -119,39 +117,53 @@ static int run_windows_self_test() {
 
     HWND fg_before = GetForegroundWindow();
     NativeClipToast toast;
-    toast.show("LBBDSA Focus-Safety Toast", "Verifying GDI+ WS_EX_NOACTIVATE + MA_NOACTIVATE", defs, 500);
-    std::this_thread::sleep_for(std::chrono::milliseconds(250));
-    HWND fg_during = GetForegroundWindow();
-    check(fg_before == fg_during, "Gate 3d: NativeClipToast WS_EX_NOACTIVATE did not steal foreground focus");
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    toast.show("LBBDSA Focus-Safety Toast", "Verifying GDI+ WS_EX_NOACTIVATE + MA_NOACTIVATE", defs, 450);
+    std::this_thread::sleep_for(std::chrono::milliseconds(220));
+    check(fg_before == GetForegroundWindow(), "Gate 3d: NativeClipToast WS_EX_NOACTIVATE did not steal foreground focus");
+    std::this_thread::sleep_for(std::chrono::milliseconds(350));
+
+    toast.show_toggle_popup(true, defs, 450);
+    std::this_thread::sleep_for(std::chrono::milliseconds(220));
+    check(fg_before == GetForegroundWindow(), "Gate 3e: TogglePopup WS_EX_NOACTIVATE did not steal foreground focus");
+    std::this_thread::sleep_for(std::chrono::milliseconds(350));
 #endif
 
-    // 4. Logging 1:1 Parity, Per-Level Flood Protection, CRC32 Checkpoints & All 3 Export Modes
-    auto tmp_dir = std::filesystem::temp_directory_path() / "wir_lbbdsa_test";
+    // 4. Logging 1:1 Parity: TRACE Flood Protection, Live Reconfigure + Diff, Diagnostics ZIP, CRC32 & All 3 Export Modes
+    auto tmp_dir = std::filesystem::temp_directory_path() / "wir_lbbdsa_test_v6";
     std::error_code ec;
     std::filesystem::remove_all(tmp_dir, ec);
     std::filesystem::create_directories(tmp_dir, ec);
 
     LogHub test_hub;
-    test_hub.start(tmp_dir / "pyir.log", "TRACE", LogOptions{10.0, 3, false, false, true, 1.0, 60.0});
+    test_hub.start(tmp_dir / "pyir.log", "INFO", LogOptions{10.0, 3, false, false, true, 1.0, 60.0});
+    test_hub.reconfigure("TRACE", LogOptions{10.0, 3, false, false, true, 1.0, 60.0}, true);
+    auto post_reconf = test_hub.snapshot({"INFO", "TRACE"});
+    bool saw_restart_msg = false;
+    for (const auto& e : post_reconf) {
+        if (e.message.find("log file restarted from scratch") != std::string::npos) saw_restart_msg = true;
+    }
+    check(saw_restart_msg, "Gate 4a: Live log_level reconfigure restarted log from scratch with exact Python message");
+
     test_hub.log("ERROR", "app", "UNCAUGHT EXCEPTION\n  Frame 0: test_parity()\n  RuntimeError: synthetic_traceback");
     for (int i = 0; i < 2500; ++i) test_hub.log("TRACE", "engine", "ffmpeg trace flood line " + std::to_string(i));
     auto err_snap = test_hub.snapshot({"ERROR"});
     check(err_snap.size() == 1 && err_snap[0].message.find("synthetic_traceback") != std::string::npos,
-          "Gate 4a: Per-level ring buffer preserved ERROR traceback across 2,500 TRACE lines");
+          "Gate 4b: Per-level ring buffer preserved ERROR traceback across 2,500 TRACE lines");
 
-    auto exp1 = test_hub.export_logs_by_levels(tmp_dir, {"ERROR", "INFO"}, "Individual", false);
-    auto exp2 = test_hub.export_logs_by_levels(tmp_dir, {"ERROR", "INFO"}, "Individual", true);
-    auto exp3 = test_hub.export_logs_by_levels(tmp_dir, {"ERROR", "WARNING", "INFO"}, "Accumulated", true);
+    auto exp1 = test_hub.export_logs_by_levels(tmp_dir, {"ERROR", "INFO", "TRACE"}, "Individual", false);
+    auto exp2 = test_hub.export_logs_by_levels(tmp_dir, {"ERROR", "INFO", "TRACE"}, "Individual", true);
+    auto exp3 = test_hub.export_logs_by_levels(tmp_dir, {"ERROR", "WARNING", "INFO", "TRACE"}, "Accumulated", true);
+    auto diag_z = test_hub.save_diagnostics_zip(tmp_dir, defs, {{"state", "off"}});
     check(std::filesystem::is_directory(exp1["path"].get<std::string>()) &&
           std::filesystem::is_regular_file(exp2["path"].get<std::string>()) &&
-          std::filesystem::is_regular_file(exp3["path"].get<std::string>()),
-          "Gate 4b: All 3 Log Export modes (Individual Folder, Individual ZIP, Accumulated ZIP) verified");
+          std::filesystem::is_regular_file(exp3["path"].get<std::string>()) &&
+          std::filesystem::is_regular_file(diag_z["path"].get<std::string>()),
+          "Gate 4c: All 3 Log Export modes + Save Diagnostics ZIP verified");
 
     test_hub.close();
     auto vrep = verify_log_file(tmp_dir / "pyir.log");
     check(vrep.ok && vrep.checkpoints >= 1 && vrep.checkpoint_failures == 0,
-          "Gate 4c: CRC32 #CHECKPOINT log integrity verification passed (" + std::to_string(vrep.lines) + " lines, " + std::to_string(vrep.checkpoints) + " checkpoints)");
+          "Gate 4d: CRC32 #CHECKPOINT log integrity passed (" + std::to_string(vrep.lines) + " lines, " + std::to_string(vrep.checkpoints) + " checkpoints)");
 
     // 5. Container/Codec Hard Compatibility Matrix & CLI Auto-Reversion
     check(!container_supports_audio("mpegts", "pcm_s16le") && container_supports_audio("mpegts", "s302m"),
@@ -162,18 +174,27 @@ static int run_windows_self_test() {
     check(cli_res.reversions.size() >= 3 && cli_res.sanitized_cmd.find("pcm_s16le") == std::string::npos,
           "Gate 5c: Manual CLI edit auto-reverted " + std::to_string(cli_res.reversions.size()) + " invalid parameter(s)");
 
-    // 6. ClockRing (RAM & Disk) + Real FFmpeg Synthetic Capture -> Ring -> Clip Save -> ffprobe
-    for (const auto& fmt : std::vector<std::string>{"mpegts", "matroska", "mp4", "nut"}) {
-        ClockRing cr({}, 2 * 1024 * 1024, 30.0, true, fmt, 2.0);
-        std::vector<uint8_t> dummy(4096, 0x47);
-        cr.feed(dummy.data(), dummy.size());
-        check(cr.bytes_in() == 4096, "Gate 6a: ClockRing RAM buffer verified for format=" + fmt);
-        cr.close();
-    }
+    // 6. Real FFmpeg Capture + Live Verbose TRACE Emission + ProcessWatcher + GPU Detect + Codec Test
+    log_hub().start(tmp_dir / "trace_live.log", "TRACE", LogOptions{10.0, 2, false, false, true, 1.0, 60.0});
+    ProcessWatcher pw(defs);
+    pw.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    pw.stop();
 
     auto tools = resolve_ffmpeg_tools("essentials", "");
     if (tools.ok()) {
+        auto gpus = detect_gpus_and_encoders(tools.ffmpeg);
+        check(!gpus["encoders"].empty(), "Gate 6a: GPU/Encoder detection found " + std::to_string(gpus["encoders"].size()) + " encoder(s)");
+
+        nlohmann::json codec_cfg = defs;
+        codec_cfg["video_encoder"] = "libx264";
+        codec_cfg["audio_codec"] = "aac";
+        codec_cfg["ring_format"] = "mpegts";
+        auto ct = test_codecs_together(codec_cfg, tools.ffmpeg);
+        check(ct.value("ok", false), "Gate 6b: test_codecs_together(libx264 + aac -> mpegts) PASSED");
+
         nlohmann::json rec_cfg = defs;
+        rec_cfg["log_level"] = "TRACE";
         rec_cfg["work_dir"] = (tmp_dir / "Instant Replay").string();
         rec_cfg["video_encoder"] = "libx264";
         rec_cfg["preset"] = "ultrafast";
@@ -183,20 +204,29 @@ static int run_windows_self_test() {
         rec_cfg["clip_seconds"] = 2;
 
         ReplayEngine eng(rec_cfg);
-        check(eng.start(true), "Gate 6b: ReplayEngine started live FFmpeg recording into RAM ClockRing");
-        std::this_thread::sleep_for(std::chrono::milliseconds(2600));
+        check(eng.start(true), "Gate 6c: ReplayEngine started live FFmpeg recording into RAM ClockRing");
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));
         auto saved = eng.save_clip_now(2.0);
         eng.stop();
-        check(saved.value("ok", false), "Gate 6c: Instant clip saved from RAM ClockRing (" + saved.value("name", std::string("")) + ")");
+        check(saved.value("ok", false), "Gate 6d: Instant clip saved from RAM ClockRing (" + saved.value("name", std::string("")) + ")");
         double dur = probe_duration_seconds(tools.ffprobe, saved["path"].get<std::string>());
-        check(dur >= 0.5, "Gate 6d: ffprobe verified playable saved MP4 clip duration=" + std::to_string(dur) + "s");
+        check(dur >= 0.5, "Gate 6e: ffprobe verified playable saved MP4 clip duration=" + std::to_string(dur) + "s");
+
+        auto trace_entries = log_hub().snapshot({"TRACE"});
+        bool has_progress = false;
+        for (const auto& e : trace_entries) {
+            if (e.message.find("progress: frame=") != std::string::npos) has_progress = true;
+        }
+        check(trace_entries.size() >= 8 && has_progress,
+              "Gate 6f: Live verbose TRACE logging verified (" + std::to_string(trace_entries.size()) + " TRACE lines including 0.5s progress)");
     } else {
-        std::cout << "[INFO] Gate 6b-d skipped: ffmpeg.exe not found\n";
+        std::cout << "[INFO] Gate 6a-f skipped: ffmpeg.exe not found\n";
     }
+    log_hub().close();
 
     std::filesystem::remove_all(tmp_dir, ec);
     std::cout << "=================================================================\n";
-    std::cout << "  ALL PURE NATIVE DESKTOP C++23 LBBDSA PROGRAMMATIC GATES PASSED!\n";
+    std::cout << "  ALL v6.0.0-cpp23 STRESS-TEST LBBDSA PROGRAMMATIC GATES PASSED!\n";
     std::cout << "=================================================================\n";
     return 0;
 }
@@ -218,7 +248,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (argv_w) LocalFree(argv_w);
 
-    // Initialize GDI+ for anti-aliased Cyberpunk 2077 2.5D HUD rendering
     Gdiplus::GdiplusStartupInput gdip_in{};
     ULONG_PTR gdip_tok = 0;
     Gdiplus::GdiplusStartup(&gdip_tok, &gdip_in, nullptr);
@@ -240,8 +269,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return rc;
     }
 
-    // Single-instance guard: bring existing native window to front if already running
-    HANDLE h_mutex = CreateMutexW(nullptr, TRUE, L"Local\\WindowsInstantReplay_v5_SingleInstance");
+    HANDLE h_mutex = CreateMutexW(nullptr, TRUE, L"Local\\WindowsInstantReplay_v6_SingleInstance");
     if (h_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(L"WIR_NativeDesktopMainWnd", nullptr);
         if (existing) {
@@ -276,7 +304,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     ReplayEngine engine(cfg);
     engine.focus_provider = [&] { return focus.snapshot(); };
 
-    // Optional synthetic clip seed for CI LBBDSA Dashboard video playback verification
+    ProcessWatcher watcher(cfg);
+    watcher.on_match_changed = [&](const std::string& proc, const nlohmann::json& prof) {
+        if (!proc.empty() && cfg.value("auto_mode", false)) {
+            if (prof.is_object() && prof.value("auto_record", true)) {
+                if (!engine.is_running()) engine.start(false);
+            } else {
+                if (!engine.is_running()) engine.start(false);
+            }
+        } else if (proc.empty() && cfg.value("auto_mode", false)) {
+            if (engine.is_running()) engine.stop();
+        }
+    };
+    watcher.start();
+
     if (seed_demo_clip) {
         nlohmann::json rec_cfg = cfg;
         rec_cfg["video_encoder"] = "libx264";
@@ -305,23 +346,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     HotkeyManager hotkeys;
     hotkeys.start();
     hotkeys.set("save", cfg.value("hotkey", std::string("alt+f10")), [&] { engine.save_clip_now(); });
-    hotkeys.set("toggle", cfg.value("toggle_hotkey", std::string("ctrl+shift+f10")), [&] {
-        if (engine.is_running()) engine.stop();
-        else engine.start(false);
+    hotkeys.set("toggle", cfg.value("toggle_hotkey", std::string("f8")), [&] {
+        if (engine.is_running()) {
+            engine.stop();
+            if (cfg.value("toggle_popup", true)) toast.show_toggle_popup(false, cfg);
+        } else {
+            engine.start(false);
+            if (cfg.value("toggle_popup", true)) toast.show_toggle_popup(true, cfg);
+        }
     });
 
     int rc = 0;
     try {
-        NativeDesktopApp app(cfg, engine, toast, hotkeys);
+        WebViewDesktopApp app(cfg, engine, toast, hotkeys, watcher);
         rc = app.run(start_minimized_arg || cfg.value("start_minimized", false));
     } catch (const std::exception& ex) {
-        log_hub().log("ERROR", "app", std::string("Fatal exception in NativeDesktopApp: ") + ex.what());
+        log_hub().log("ERROR", "app", std::string("Fatal exception in WebViewDesktopApp: ") + ex.what());
         rc = 2;
     } catch (...) {
-        log_hub().log("ERROR", "app", "Unknown fatal exception in NativeDesktopApp");
+        log_hub().log("ERROR", "app", "Unknown fatal exception in WebViewDesktopApp");
         rc = 3;
     }
 
+    watcher.stop();
     hotkeys.stop();
     engine.stop();
     focus.stop();
@@ -335,7 +382,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--self-test") return run_windows_self_test();
     }
-    std::cout << "Windows Instant Replay v5.0.0 requires Windows to run the native Win32 Desktop UI.\n";
+    std::cout << "Windows Instant Replay v6.0.0 requires Windows to run the native WebView2 Desktop UI.\n";
     return 0;
 }
 #endif

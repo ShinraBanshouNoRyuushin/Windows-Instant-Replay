@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(WindowsInstantReplay VERSION 5.0.0 LANGUAGES CXX)
+project(WindowsInstantReplay VERSION 6.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +32,28 @@ target_include_directories(WindowsInstantReplay PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 
+# Optional/Recommended OS-Native Microsoft Edge WebView2 SDK (downloaded in CI or local third_party/webview2)
+set(WEBVIEW2_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2")
+if(WIN32 AND EXISTS "${WEBVIEW2_ROOT}/build/native/include/WebView2.h")
+    message(STATUS "Found Microsoft Edge WebView2 SDK at ${WEBVIEW2_ROOT}")
+    target_include_directories(WindowsInstantReplay PRIVATE
+        "${WEBVIEW2_ROOT}/build/native/include"
+    )
+    target_compile_definitions(WindowsInstantReplay PRIVATE WIR_HAS_WEBVIEW2=1)
+    if(EXISTS "${WEBVIEW2_ROOT}/build/native/x64/WebView2LoaderStatic.lib")
+        target_link_libraries(WindowsInstantReplay PRIVATE
+            "${WEBVIEW2_ROOT}/build/native/x64/WebView2LoaderStatic.lib"
+        )
+        message(STATUS "Linking WebView2LoaderStatic.lib (single portable EXE, 0 extra DLLs)")
+    elseif(EXISTS "${WEBVIEW2_ROOT}/build/native/x64/WebView2Loader.dll.lib")
+        target_link_libraries(WindowsInstantReplay PRIVATE
+            "${WEBVIEW2_ROOT}/build/native/x64/WebView2Loader.dll.lib"
+        )
+    endif()
+else()
+    message(STATUS "WebView2 SDK not found in third_party/webview2; building with fallback")
+endif()
+
 if(MSVC)
     target_compile_options(WindowsInstantReplay PRIVATE /W3 /EHsc /utf-8 /bigobj /O2)
     target_link_options(WindowsInstantReplay PRIVATE /SUBSYSTEM:WINDOWS /MANIFEST:NO)
@@ -54,6 +76,7 @@ if(WIN32)
         gdi32
         gdiplus
         comctl32
+        comdlg32
         uxtheme
         msimg32
         dwmapi
@@ -62,5 +85,6 @@ if(WIN32)
         avrt
         shlwapi
         uuid
+        version
     )
 endif()

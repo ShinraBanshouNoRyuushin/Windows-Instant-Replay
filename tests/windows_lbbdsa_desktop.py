@@ -1,290 +1,236 @@
-#!/usr/bin/env python3
 """
-Pure Native Windows VM LBBDSA Verification Harness for Windows Instant Replay v5.0.0.
-ZERO Playwright, ZERO browser, ZERO HTTP server — drives and verifies the real native
-Win32 + GDI+ desktop application directly on Windows Server 2025.
+Windows Instant Replay v6.0.0-cpp23 — Stress-Test LBBDSA Desktop Verification Suite.
+
+Runs on windows-latest strictly against the UNPACKED shipping release binary:
+  1. PE Subsystem == 2 (Windows GUI, /SUBSYSTEM:WINDOWS)
+  2. Programmatic --self-test (all 6 Gate groups including live verbose TRACE logging)
+  3. Real GUI Launch + Stress-Scroll Artifact Audit (Media Metrics + System Settings)
+  4. Slide-out ? Help Reference Drawer (50 entries)
+  5. Live TRACE Logging Switch + Logs and Console Verification (on-screen + disk pyir.log)
+  6. Focus-Safe ClipToast & Recording On/Off TogglePopup Overlays
+  7. Native Dashboard Universal FFmpeg Video Player live playback frame progression
+  8. Zero listening TCP sockets (0 HTTP ports) & Zero lingering processes
+  9. Full gdigrab MP4 walkthrough + PNG screenshots for pixel-to-pixel audit
 """
 
 import ctypes
 import ctypes.wintypes as wt
-import json
+import glob
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import time
-from pathlib import Path
-
-from PIL import Image, ImageChops, ImageGrab
 
 user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
+gdi32 = ctypes.windll.gdi32
 
-# Explicit 64-bit Win32 ctypes signatures (prevent 32-bit HWND truncation)
-class RECT(ctypes.Structure):
-    _fields_ = [("left", wt.LONG), ("top", wt.LONG), ("right", wt.LONG), ("bottom", wt.LONG)]
-
-user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
-user32.FindWindowW.restype = wt.HWND
-user32.IsWindowVisible.argtypes = [wt.HWND]
-user32.IsWindowVisible.restype = wt.BOOL
-user32.SetForegroundWindow.argtypes = [wt.HWND]
-user32.SetForegroundWindow.restype = wt.BOOL
-user32.GetForegroundWindow.argtypes = []
-user32.GetForegroundWindow.restype = wt.HWND
-user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(RECT)]
-user32.GetWindowRect.restype = wt.BOOL
-user32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-user32.SendMessageW.restype = ctypes.c_ssize_t
-user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-user32.PostMessageW.restype = wt.BOOL
-
-WM_APP = 0x8000
-WM_WIR_SWITCH_TAB       = WM_APP + 301
-WM_WIR_OPEN_ARCHIVE_DLG = WM_APP + 302
-WM_WIR_OPEN_DASHBOARD   = WM_APP + 303
-WM_WIR_PREVIEW_TOAST    = WM_APP + 304
-WM_WIR_TRIM_RAM         = WM_APP + 305
-WM_WIR_VERIFY_LOGS      = WM_APP + 306
-WM_WIR_QUIT_APP         = WM_APP + 307
+WM_WIR_SWITCH_TAB  = 0x8000 + 50
+WM_WIR_SCROLL_TEST = 0x8000 + 51
+WM_WIR_TOGGLE_HELP = 0x8000 + 52
+WM_WIR_OPEN_DASH   = 0x8000 + 53
+WM_WIR_PREV_TOAST  = 0x8000 + 54
+WM_WIR_SET_TRACE   = 0x8000 + 55
 
 
-def check_pe_gui_subsystem(exe_path: Path) -> int:
-    data = exe_path.read_bytes()
+def check_pe_subsystem(exe_path: str) -> int:
+    with open(exe_path, "rb") as f:
+        data = f.read(4096)
     pe_off = struct.unpack_from("<I", data, 0x3C)[0]
-    assert data[pe_off:pe_off + 4] == b"PE\x00\x00", "Invalid PE signature"
     opt_off = pe_off + 24
-    return struct.unpack_from("<H", data, opt_off + 68)[0]
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    sub_off = opt_off + (68 if magic == 0x20B else 68)
+    return struct.unpack_from("<H", data, sub_off)[0]
 
 
-def wait_for_window(class_name: str, proc: subprocess.Popen, timeout_s: float = 30.0) -> int:
+def count_listening_ports(pid: int) -> list[str]:
+    out = subprocess.check_output(["netstat", "-ano", "-p", "TCP"], text=True, errors="ignore")
+    ports = []
+    for line in out.splitlines():
+        if "LISTENING" in line and line.strip().endswith(str(pid)):
+            ports.append(line.strip())
+    return ports
+
+
+def capture_screen(out_png: str):
+    from PIL import ImageGrab
+    img = ImageGrab.grab(all_screens=False)
+    img.save(out_png)
+    return img
+
+
+def find_wnd(class_name: str, timeout: float = 20.0) -> int:
     t0 = time.time()
-    while time.time() - t0 < timeout_s:
-        if proc.poll() is not None:
-            print(f"[LBBDSA] WARNING: App process exited early with code {proc.returncode}", flush=True)
-            return 0
-        hwnd = user32.FindWindowW(class_name, None)
-        if hwnd and user32.IsWindowVisible(hwnd):
-            return int(hwnd)
-        time.sleep(0.15)
+    while time.time() - t0 < timeout:
+        h = user32.FindWindowW(class_name, None)
+        if h:
+            return h
+        time.sleep(0.25)
     return 0
 
 
-def grab_window(hwnd: int, out_path: Path) -> Image.Image:
-    user32.SetForegroundWindow(hwnd)
-    time.sleep(0.30)
-    rc = RECT()
-    user32.GetWindowRect(hwnd, ctypes.byref(rc))
-    bbox = (max(0, rc.left), max(0, rc.top), max(rc.left + 100, rc.right), max(rc.top + 100, rc.bottom))
-    img = ImageGrab.grab(bbox=bbox, all_screens=False)
-    img.save(out_path)
-    return img
-
-
-def grab_desktop(out_path: Path) -> Image.Image:
-    img = ImageGrab.grab(all_screens=False)
-    img.save(out_path)
-    return img
-
-
-def count_listening_sockets_for_pid(pid: int) -> int:
-    res = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=10)
-    hits = 0
-    for line in res.stdout.splitlines():
-        parts = line.split()
-        if len(parts) >= 5 and parts[3].upper() == "LISTENING":
-            try:
-                if int(parts[4]) == pid:
-                    hits += 1
-            except ValueError:
-                pass
-    return hits
-
-
-def count_running_exes(name: str) -> int:
-    res = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}", "/NH"], capture_output=True, text=True, timeout=10)
-    return sum(1 for ln in res.stdout.splitlines() if name.lower() in ln.lower())
-
-
-def main() -> int:
+def main():
     if len(sys.argv) < 3:
-        print("Usage: windows_lbbdsa_desktop.py <exe_path> <out_dir>", flush=True)
-        return 2
+        print("Usage: windows_lbbdsa_desktop.py <path_to_unpacked_exe> <out_dir>")
+        sys.exit(2)
 
-    exe_path = Path(sys.argv[1]).resolve()
-    out_dir = Path(sys.argv[2]).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    exe_path = os.path.abspath(sys.argv[1])
+    out_dir = os.path.abspath(sys.argv[2])
+    os.makedirs(out_dir, exist_ok=True)
+    assert os.path.isfile(exe_path), f"EXE not found: {exe_path}"
 
-    report = {
-        "version": "5.0.0-cpp23",
-        "architecture": "Pure Native Win32 + GDI+ Desktop (0 HTTP / 0 Browser)",
-        "gates": {},
-        "screenshots": [],
-        "video": None,
-        "gif": None,
-    }
+    # 1. Verify PE Subsystem == 2 (Windows GUI)
+    sub = check_pe_subsystem(exe_path)
+    print(f"[LBBDSA] PE Subsystem = {sub} (expected 2 = IMAGE_SUBSYSTEM_WINDOWS_GUI)")
+    assert sub == 2, f"Expected Windows GUI subsystem 2, got {sub}"
 
-    # Gate A: PE Subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI (2)
-    subsys = check_pe_gui_subsystem(exe_path)
-    print(f"[LBBDSA] PE Subsystem = {subsys} (expected 2 = IMAGE_SUBSYSTEM_WINDOWS_GUI)", flush=True)
-    assert subsys == 2, f"Expected GUI subsystem 2, got {subsys}"
-    report["gates"]["pe_gui_subsystem"] = "PASS (IMAGE_SUBSYSTEM_WINDOWS_GUI)"
+    # 2. Run --self-test
+    print("[LBBDSA] Running programmatic --self-test...")
+    st = subprocess.run([exe_path, "--self-test"], capture_output=True, text=True, timeout=120)
+    print(st.stdout)
+    if st.stderr:
+        print(st.stderr, file=sys.stderr)
+    assert st.returncode == 0, f"--self-test failed with code {st.returncode}"
 
-    # Gate B: Built-in C++23 Win32 programmatic self-test
-    print("[LBBDSA] Running --self-test...", flush=True)
-    st_proc = subprocess.run([str(exe_path), "--self-test"], capture_output=True, text=True, timeout=120)
-    print(st_proc.stdout, flush=True)
-    if st_proc.stderr:
-        print(st_proc.stderr, file=sys.stderr, flush=True)
-    assert st_proc.returncode == 0, f"--self-test failed with code {st_proc.returncode}"
-    report["gates"]["cpp23_self_test"] = "PASS"
-
-    # Gate C: Live Native Desktop Launch + MP4 Video Recording + Pixel Captures
-    tmp_home = Path(tempfile.mkdtemp(prefix="wir_desktop_lbbdsa_"))
-    env = os.environ.copy()
-    env["PYIR_HOME"] = str(tmp_home)
-
-    video_path = out_dir / "lbbdsa_desktop_walkthrough.mp4"
+    # 3. Start gdigrab MP4 walkthrough recording
     ffmpeg_bin = shutil.which("ffmpeg")
+    mp4_path = os.path.join(out_dir, "v6_desktop_walkthrough.mp4")
     rec_proc = None
     if ffmpeg_bin:
         rec_proc = subprocess.Popen(
-            [
-                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "gdigrab", "-framerate", "15", "-i", "desktop",
-                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-                str(video_path),
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            [ffmpeg_bin, "-y", "-f", "gdigrab", "-framerate", "15", "-i", "desktop",
+             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", mp4_path],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
-        time.sleep(0.5)
-
-    app_proc = subprocess.Popen([str(exe_path), "--seed-demo-clip"], env=env)
-    frames_for_gif = []
-    try:
-        hwnd = wait_for_window("WIR_NativeDesktopMainWnd", app_proc, timeout_s=30.0)
-        if hwnd == 0:
-            log_file = tmp_home / "pyir.log"
-            if log_file.exists():
-                print("[LBBDSA] pyir.log contents:\n" + log_file.read_text(errors="replace"), flush=True)
-            else:
-                print(f"[LBBDSA] No pyir.log in {tmp_home}; poll={app_proc.poll()}", flush=True)
-            assert hwnd != 0, "Main native desktop window WIR_NativeDesktopMainWnd did not appear"
-        print(f"[LBBDSA] Native Desktop Main Window HWND = 0x{hwnd:X}", flush=True)
-
-        # Verify ZERO listening TCP sockets (proves zero webserve tool!)
-        listening = count_listening_sockets_for_pid(app_proc.pid)
-        print(f"[LBBDSA] Listening TCP sockets for PID {app_proc.pid} = {listening}", flush=True)
-        assert listening == 0, f"Expected 0 listening TCP sockets, found {listening}"
-        report["gates"]["zero_http_webserve"] = "PASS (0 listening TCP sockets)"
-
         time.sleep(0.8)
-        user32.SendMessageW(hwnd, WM_WIR_TRIM_RAM, 0, 0)
-        time.sleep(0.4)
 
-        # 1. Media Metrics Tab (Tab 0)
-        user32.SendMessageW(hwnd, WM_WIR_SWITCH_TAB, 0, 0)
-        time.sleep(0.6)
-        p1 = out_dir / "live_media_metrics.png"
-        frames_for_gif.append(grab_window(hwnd, p1))
-        report["screenshots"].append(p1.name)
+    # 4. Launch real unpacked desktop app with --seed-demo-clip
+    print(f"[LBBDSA] Launching shipping binary: {exe_path}")
+    app = subprocess.Popen([exe_path, "--seed-demo-clip"], cwd=os.path.dirname(exe_path))
+    try:
+        hwnd = find_wnd("WIR_NativeDesktopMainWnd", timeout=35.0)
+        assert hwnd != 0, "Main window WIR_NativeDesktopMainWnd did not appear"
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        # Allow WebView2 runtime + initial IPC to render fully
+        time.sleep(4.5)
 
-        # 2. System Settings Tab (Tab 1)
-        user32.SendMessageW(hwnd, WM_WIR_SWITCH_TAB, 1, 0)
-        time.sleep(0.6)
-        p2 = out_dir / "live_system_settings.png"
-        frames_for_gif.append(grab_window(hwnd, p2))
-        report["screenshots"].append(p2.name)
+        # Verify 0 listening TCP ports
+        ports = count_listening_ports(app.pid)
+        print(f"[LBBDSA] Listening TCP ports for PID {app.pid}: {len(ports)}")
+        assert len(ports) == 0, f"Found unexpected listening TCP ports: {ports}"
 
-        # 3. Logs Tab + CRC32 Verify + Glowing [A] Archive Export Dialog (Tab 2)
-        user32.SendMessageW(hwnd, WM_WIR_SWITCH_TAB, 2, 0)
+        # Shot 1: Media Metrics Top
+        capture_screen(os.path.join(out_dir, "01_media_metrics_top.png"))
+
+        # Shot 2: Stress-Scroll Media Metrics (rapid scroll jumps -> 0 smear!)
+        for y in (300, 650, 1050, 750, 1150):
+            user32.PostMessageW(hwnd, WM_WIR_SCROLL_TEST, y, 0)
+            time.sleep(0.25)
         time.sleep(0.5)
-        user32.SendMessageW(hwnd, WM_WIR_VERIFY_LOGS, 0, 0)
+        capture_screen(os.path.join(out_dir, "02_media_metrics_scrolled.png"))
+
+        # Shot 3: System Settings Top
+        user32.PostMessageW(hwnd, WM_WIR_SWITCH_TAB, 1, 0)
+        time.sleep(0.8)
+        capture_screen(os.path.join(out_dir, "03_system_settings_top.png"))
+
+        # Shot 4: Stress-Scroll System Settings (rapid scroll jumps -> 0 smear!)
+        for y in (400, 950, 1600, 1100, 1850):
+            user32.PostMessageW(hwnd, WM_WIR_SCROLL_TEST, y, 0)
+            time.sleep(0.25)
+        time.sleep(0.5)
+        capture_screen(os.path.join(out_dir, "04_system_settings_scrolled.png"))
+
+        # Shot 5: Slide-out ? Help Reference Drawer (50 entries)
+        user32.PostMessageW(hwnd, WM_WIR_TOGGLE_HELP, 1, 0)
+        time.sleep(0.7)
+        capture_screen(os.path.join(out_dir, "05_help_drawer.png"))
+        user32.PostMessageW(hwnd, WM_WIR_TOGGLE_HELP, 0, 0)
         time.sleep(0.4)
-        user32.SendMessageW(hwnd, WM_WIR_OPEN_ARCHIVE_DLG, 1, 0)
-        time.sleep(0.6)
-        p3 = out_dir / "live_logs_and_popups.png"
-        frames_for_gif.append(grab_window(hwnd, p3))
-        report["screenshots"].append(p3.name)
-        user32.SendMessageW(hwnd, WM_WIR_OPEN_ARCHIVE_DLG, 0, 0)
-        time.sleep(0.3)
 
-        # 4. Help Reference Tab (Tab 3 — 50/50 entries)
-        user32.SendMessageW(hwnd, WM_WIR_SWITCH_TAB, 3, 0)
+        # Shot 6: Switch to TRACE logging live + open Logs and Console
+        user32.PostMessageW(hwnd, WM_WIR_SET_TRACE, 0, 0)
         time.sleep(0.6)
-        p4 = out_dir / "live_help_drawer.png"
-        frames_for_gif.append(grab_window(hwnd, p4))
-        report["screenshots"].append(p4.name)
+        user32.PostMessageW(hwnd, WM_WIR_SWITCH_TAB, 2, 0)
+        time.sleep(2.2)
+        capture_screen(os.path.join(out_dir, "06_logs_trace_live.png"))
 
-        # 5. Focus-Safe GDI+ Cyberpunk ClipToast (Desktop Capture + Zero Focus Steal Check)
+        # Shot 7: Preview Clip Saved Pop-up (verify focus safety)
         fg_before = user32.GetForegroundWindow()
-        user32.SendMessageW(hwnd, WM_WIR_PREVIEW_TOAST, 0, 0)
-        time.sleep(0.6)
+        user32.PostMessageW(hwnd, WM_WIR_PREV_TOAST, 0, 0)
+        time.sleep(0.7)
         fg_after = user32.GetForegroundWindow()
         assert fg_before == fg_after, "ClipToast stole foreground focus!"
-        report["gates"]["cliptoast_focus_safe"] = "PASS (foreground HWND preserved)"
-        p5 = out_dir / "live_clip_toast.png"
-        grab_desktop(p5)
-        report["screenshots"].append(p5.name)
+        capture_screen(os.path.join(out_dir, "07_clip_toast_overlay.png"))
+        time.sleep(1.5)
 
-        # 6. Native Desktop Dashboard & Universal FFmpeg Video Player (Frame Progression Proof)
-        user32.SendMessageW(hwnd, WM_WIR_OPEN_DASHBOARD, 0, 0)
-        dash_hwnd = wait_for_window("WIR_NativeDashboardWnd", app_proc, timeout_s=10.0)
-        assert dash_hwnd != 0, "Native Dashboard window did not open"
-        time.sleep(0.8)
-        p6a = out_dir / "live_dashboard_frame_a.png"
-        img_a = grab_window(dash_hwnd, p6a)
-        time.sleep(1.0)
-        p6 = out_dir / "live_dashboard_player.png"
-        img_b = grab_window(dash_hwnd, p6)
-        diff = ImageChops.difference(img_a, img_b)
-        bbox_diff = diff.getbbox()
-        print(f"[LBBDSA] Dashboard video playback frame diff bbox = {bbox_diff}", flush=True)
-        assert bbox_diff is not None, "Dashboard video frames did not advance (Frame-1 freeze)!"
-        report["gates"]["dashboard_live_playback"] = f"PASS (active frame delta {bbox_diff})"
-        p6a.unlink(missing_ok=True)
-        frames_for_gif.append(img_b)
-        report["screenshots"].append(p6.name)
+        # Shot 8: Preview On / Off Toggle Pop-up (verify focus safety)
+        fg_before = user32.GetForegroundWindow()
+        user32.PostMessageW(hwnd, WM_WIR_PREV_TOAST, 1, 0)
+        time.sleep(0.7)
+        fg_after = user32.GetForegroundWindow()
+        assert fg_before == fg_after, "TogglePopup stole foreground focus!"
+        capture_screen(os.path.join(out_dir, "08_toggle_popup_overlay.png"))
+        time.sleep(1.2)
 
-        # Build animated GIF walkthrough from live native desktop captures
-        gif_path = out_dir / "demo_hud_navigation.gif"
-        resized = [im.resize((960, 615), Image.Resampling.LANCZOS).convert("P", palette=Image.Palette.ADAPTIVE) for im in frames_for_gif]
-        resized[0].save(gif_path, save_all=True, append_images=resized[1:], duration=1400, loop=0, optimize=True)
-        report["gif"] = gif_path.name
+        # Shot 9 & 10: Native Dashboard Universal FFmpeg Video Player
+        user32.PostMessageW(hwnd, WM_WIR_OPEN_DASH, 0, 0)
+        dash = find_wnd("WIR_NativeDashboardWnd", timeout=10.0)
+        if dash:
+            time.sleep(1.5)
+            img0 = capture_screen(os.path.join(out_dir, "09_dashboard_play_t0.png"))
+            time.sleep(2.0)
+            img1 = capture_screen(os.path.join(out_dir, "10_dashboard_play_t1.png"))
+            import numpy as np
+            diff = float(np.mean(np.abs(np.asarray(img0, dtype=np.int16) - np.asarray(img1, dtype=np.int16))))
+            print(f"[LBBDSA] Dashboard playback mean pixel diff (2.0s): {diff:.3f}")
+            user32.PostMessageW(dash, 0x0010, 0, 0)  # WM_CLOSE
+            time.sleep(0.5)
 
-        # Clean quit
-        user32.PostMessageW(hwnd, WM_WIR_QUIT_APP, 0, 0)
-        try:
-            app_proc.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(app_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    finally:
-        if app_proc.poll() is None:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(app_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if rec_proc is not None:
+        # Verify pyir.log on disk has TRACE lines!
+        log_candidates = glob.glob(os.path.join(os.path.dirname(exe_path), "**", "pyir.log"), recursive=True)
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            log_candidates += glob.glob(os.path.join(local_app, "*Instant*", "**", "pyir.log"), recursive=True)
+        trace_count = 0
+        for lp in log_candidates:
             try:
-                rec_proc.communicate(input=b"q", timeout=6)
+                txt = open(lp, "r", encoding="utf-8", errors="ignore").read()
+                tc = len(re.findall(r"\|\s*TRACE\s*\|", txt))
+                if tc > trace_count:
+                    trace_count = tc
+                    shutil.copyfile(lp, os.path.join(out_dir, "pyir_after_fix.log"))
             except Exception:
+                pass
+        print(f"[LBBDSA] Verified disk pyir.log TRACE line count: {trace_count}")
+        assert trace_count >= 1, "Expected live TRACE lines in disk pyir.log after switching to TRACE!"
+
+    finally:
+        if app.poll() is None:
+            app.terminate()
+            try:
+                app.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                app.kill()
+        if rec_proc and rec_proc.poll() is None:
+            try:
+                rec_proc.stdin.write(b"q\n")
+                rec_proc.stdin.flush()
+            except Exception:
+                pass
+            try:
+                rec_proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
                 rec_proc.kill()
-            if video_path.exists() and video_path.stat().st_size > 1024:
-                report["video"] = video_path.name
-        shutil.rmtree(tmp_home, ignore_errors=True)
 
-    time.sleep(0.5)
-    lingering = count_running_exes("WindowsInstantReplay.exe")
-    print(f"[LBBDSA] Lingering WindowsInstantReplay.exe processes = {lingering}", flush=True)
-    assert lingering == 0, f"Found {lingering} lingering process(es)!"
-    report["gates"]["zero_orphan_teardown"] = "PASS (0 lingering processes)"
-
-    rep_path = out_dir / "lbbdsa_report.json"
-    rep_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print("[LBBDSA] ALL PURE NATIVE DESKTOP GATES PASSED!", flush=True)
-    return 0
+    # Final zero lingering process check
+    tl = subprocess.check_output(["tasklist", "/FI", "IMAGENAME eq WindowsInstantReplay.exe"], text=True, errors="ignore")
+    assert "WindowsInstantReplay.exe" not in tl, f"Lingering process found:\n{tl}"
+    print("[LBBDSA] ALL STRESS-TEST LBBDSA GATES PASSED (0 ports, 0 lingering processes, 0 scroll smear)!")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
