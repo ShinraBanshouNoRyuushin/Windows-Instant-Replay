@@ -1,60 +1,28 @@
-<div align="center">
-  <img src="docs/assets/hero-banner.webp" alt="Windows Instant Replay" width="100%" />
-  <br /><br />
-  <a href="https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/latest"><img src="https://img.shields.io/github/v/release/ShinraBanshouNoRyuushin/Windows-Instant-Replay?style=flat-square&color=FF2E63" alt="Release" /></a>
-  <a href="https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/actions"><img src="https://img.shields.io/github/actions/workflow/status/ShinraBanshouNoRyuushin/Windows-Instant-Replay/ci.yml?branch=Master&style=flat-square" alt="CI" /></a>
-  <img src="https://img.shields.io/badge/C%2B%2B-23-00599C?style=flat-square" alt="C++23" />
-  <img src="https://img.shields.io/badge/RAM-2.1_MB_idle-10B981?style=flat-square" alt="RAM" />
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/ShinraBanshouNoRyuushin/Windows-Instant-Replay?style=flat-square" alt="License" /></a>
-  <br /><br />
-  <p><b>Always-on instant replay for Windows without Electron, overlay bloat, or background telemetry.</b></p>
-  <p><a href="https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/latest">Download Latest</a> · <a href="https://shinrabanshounoryuushin.github.io/projects/Windows-Instant-Replay/">Project Page</a> · <a href="https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions">Archive</a></p>
-</div>
+# Windows Instant Replay (`v6.0.0-cpp23`)
 
-<div align="center">
-  <img src="docs/assets/demo_hud_navigation.gif" alt="Windows Instant Replay HUD Demo" width="88%" />
-</div>
+**Glossy OS-Native Microsoft Edge WebView2 Cyberpunk 2077 2.5D HUD Desktop Application** written in modern **C++23** — delivering **100% 1:1 graphical, programmatic, and verbose `TRACE` logging parity** with Python Instant Replay at a **~27 MB RAM footprint** and **zero listening TCP sockets (`0 HTTP ports`)**.
 
-## Why this exists
+![Media Metrics HUD](docs/assets/01_media_metrics_top.png)
 
-GPU vendor overlays and Electron recorders eat hundreds of megabytes of RAM, steal focus mid-game, and randomly drop audio tracks. Windows Instant Replay replaces that with a single native C++23 executable using a circular RAM/disk buffer (`ClockRing`), direct COM WASAPI loopback audio, and a focus-safe (`WS_EX_NOACTIVATE`) toast HUD.
-
-## Quick Install
-
-```powershell
-$r = Invoke-RestMethod "https://api.github.com/repos/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/latest"
-$a = $r.assets | Where-Object { $_.name -like "*Win64.zip" } | Select-Object -First 1
-Invoke-WebRequest $a.browser_download_url -OutFile "$env:TEMP\wir.zip"
-Expand-Archive "$env:TEMP\wir.zip" "$env:LOCALAPPDATA\WindowsInstantReplay" -Force
-```
-
-## Specs & Measurements
-
-| Metric | Value |
-| --- | --- |
-| Idle footprint | `8.9 MB` active / `2.1 MB` after `EmptyWorkingSet` |
-| Audio capture | Direct COM WASAPI Loopback (`IAudioCaptureClient`) |
-| Replay buffer | Lock-free RAM or Disk `ClockRing` |
-| Configurable options | `140` settings across `16` HUD groups + `50` hot-restart keys |
-| Toast overlay | `WS_EX_NOACTIVATE` (never steals game focus) |
-| Built-in viewer | Universal FFmpeg Dashboard player + `[A]` archive shortcut |
+## Highlights in `v6.0.0-cpp23`
+- **Zero Scroll-Smear Artifacts**: Replaced native Win32 child-control scroll panes with GPU-composited **OS-Native Microsoft Edge WebView2 (`ICoreWebView2`)** statically linked via `WebView2LoaderStatic.lib` (single portable `.exe`, 0 extra DLLs).
+- **Zero HTTP Server (`0` Listening TCP Ports)**: Serves the Cyberpunk 2077 2.5D HUD purely in-memory via `WebResourceRequested` (`https://wir.local/`) + native bidirectional `PostWebMessageAsJson` IPC.
+- **Ultra-Low Memory Footprint**: ~27 MB active working set + `ICoreWebView2_3::TrySuspend()` and Win32 `EmptyWorkingSet()` when hidden to the System Tray.
+- **100% 1:1 Graphical Parity**: Exact 3 tabs (`Media Metrics` 6 groups, `System Settings` 11 groups, `Logs and Console`), slide-out `?` Codec & Capture Reference Drawer (50 entries), `CommandEditor` with auto-reversion, interactive `ProfileManagerWidget`, `HotkeyEdit`, `PathEdit`, `ColorEdit`, independent Export & Filter popups, and glowing `[A]` Archive Modal (Individual Folder, Individual `.ZIP`, Accumulated `.ZIP`).
+- **100% 1:1 Programmatic Backend Parity**: `ProcessWatcher` (Auto-Record & per-process game profiles), `Test capture now (3 s)`, `Test video + audio + segment codecs together`, `Detect GPUs`, `Rescan` WASAPI outputs, `Check for a newer FFmpeg…`, `Copy diagnostics` & `Save diagnostics zip`, live `log_level` restart-from-scratch with field-by-field settings diff, and clip retention enforcement.
+- **Full Verbose `TRACE` Logging**: Live 0.5s FFmpeg `-progress pipe:2`, 5s `monitor` resource/audio/ring telemetry, `audio-watch` default output probe, `ProcessWatcher` heartbeat, ring reader/snapshot traces, and overlay traces — backed by CRC32 `#CHECKPOINT` integrity verification.
+- **Focus-Safe Overlays & Native Dashboard**: Chamfered Cyberpunk 2077 `ClipToast` & `Recording ON/OFF` `TogglePopup` (`WS_EX_NOACTIVATE | MA_NOACTIVATE`) + Native Desktop Dashboard with Universal FFmpeg Video Player.
 
 ## Screenshots
+| System Settings (Zero-Smear Scroll) | Slide-Out `?` Codec Reference (50) |
+|---|---|
+| ![System Settings](docs/assets/04_system_settings_scrolled.png) | ![Help Drawer](docs/assets/05_help_drawer.png) |
 
-| Dashboard Player | Media & Metrics |
-| :---: | :---: |
-| ![Dashboard Player](docs/assets/live_dashboard_player.png) | ![Media Metrics](docs/assets/live_media_metrics.png) |
-| **System Settings** | **Logs & Toast Popups** |
-| ![System Settings](docs/assets/live_system_settings.png) | ![Logs and Popups](docs/assets/live_logs_and_popups.png) |
+| Logs & Live `TRACE` Console + Overlays | Native Dashboard Universal Player |
+|---|---|
+| ![Logs & Overlays](docs/assets/08_toggle_popup_overlay.png) | ![Dashboard Player](docs/assets/10_dashboard_play_t1.png) |
 
-<details>
-<summary><b>Build from Source & Version History</b></summary>
-
-```powershell
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-```
-
-- [CHANGELOG.md](CHANGELOG.md) · [Old Versions](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/tree/old-versions) · [Legacy Python Prototype](https://github.com/ShinraBanshouNoRyuushin/Application-Development-Laboratory-Repository/tree/python-instant-replay)
-- Licensed under [MIT](LICENSE).
-</details>
+## Quick Start
+1. Download `WindowsInstantReplay_v6.0.0_Cpp23_Win64.zip` from [GitHub Releases](https://github.com/ShinraBanshouNoRyuushin/Windows-Instant-Replay/releases/latest).
+2. Extract anywhere and run `WindowsInstantReplay.exe` (single portable binary, requires Windows 10/11 built-in Edge WebView2 Runtime).
+3. Press `Alt+F10` to save a clip, `F8` to toggle recording, or `Alt+F9` to open the Clips Dashboard.

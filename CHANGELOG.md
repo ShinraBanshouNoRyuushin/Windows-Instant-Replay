@@ -1,20 +1,18 @@
 # Changelog
 
-## [v5.0.0-cpp23] — 2026-12-11 (Pure Native Windows Desktop Edition)
+All notable changes to **Windows Instant Replay** are documented in this file.
 
-### Complete Architectural Rebuild (Zero Webserve / Zero Browser)
-- **Removed** the `v4.0.0-cpp23` local HTTP webserve tool (`src/ui_server.hpp`, `src/ui_assets.hpp`, `ws2_32` socket server, and `msedge.exe --app=...` launcher) and `/SUBSYSTEM:CONSOLE`.
-- **Built** a 100% Pure Native Windows C++23 Desktop Application (`/SUBSYSTEM:WINDOWS`, `IMAGE_SUBSYSTEM_WINDOWS_GUI`, PerMonitorV2 DPI `app.manifest`, dark DWM titlebar, `0` listening TCP sockets).
-- **Added** native **System Tray (`Shell_NotifyIconW`)** (`src/tray.hpp`) with right-click menu + custom multi-resolution `IDI_APPICON` across `.exe`, titlebar, taskbar, Alt-Tab, System Tray, ClipToast, and Dashboard.
-- **Added** native Win32 + GDI+ **Cyberpunk 2077 2.5D HUD Main Window** (`src/desktop_ui.hpp`) covering all 140/140 settings, 50 restart keys, color swatches, live FFmpeg CLI preview, Logs with CRC32 flush/verify & Glowing `[A]` Archive Logs Exporter popup, and all 50/50 Help Reference entries.
-- **Added** native Win32 **Desktop Dashboard & Universal FFmpeg Video Player** (`src/dashboard_wnd.hpp`) using real-time `bgr24` -> `StretchDIBits` double-buffered decoding with zero Frame-1 freeze.
-- **Upgraded** `NativeClipToast` (`src/overlays.hpp`) to anti-aliased GDI+ beveled Cyberpunk HUD geometry with `WS_EX_NOACTIVATE` + `MA_NOACTIVATE` focus safety.
-- **LBBDSA Loop 1 -> Loop 2 Verified** on Windows Server 2025 (`windows-latest`): 0 CI annotations, 0 listening TCP ports, 0 lingering processes, verified pixel-to-pixel across all 6 views + 14.2s `gdigrab` MP4 desktop walkthrough.
+## [v6.0.0-cpp23] — 2026-12-13
+### Fixed
+- **Scroll/Drag Smear Artifact (#8)**: Permanently eliminated Win32 child-control white-border smearing during scrolling by migrating the desktop UI canvas to GPU-composited OS-Native Microsoft Edge WebView2 (`ICoreWebView2`).
+- **Crippled Logging System (#13)**: Restored full verbose `TRACE` logging across the engine (`0.5s` FFmpeg `-progress pipe:2`), `monitor` (5s RSS/RAM/ring/audio telemetry + QUNS fullscreen state), `audio-watch` (default output probe), `watcher` (`ProcessWatcher`), `ring` (reader/snapshot), `audio` (WASAPI open/pump/close), and `overlay`, plus live `log_level` switch restarting `pyir.log` from scratch with field-by-field settings diff.
+- **Overlays & HUD Polish (#12)**: Added focus-safe `Recording ON/OFF` `TogglePopup`, widened toast title rects to prevent truncation, clamped initial window dimensions to the monitor work area so the sticky Save Bar is always visible, and deduplicated console log streaming.
 
-## [4.0.0-cpp23] - 2026-12-05
 ### Added
-- Complete 1:1 native Windows C++23 rewrite of `python-instant-replay v4.0` (all 140 settings, 50 restart keys, 16 GUI groups, 50 Help Reference entries).
-- Direct Win32 COM WASAPI Loopback audio capture (`IAudioCaptureClient`) with zero Python/`pyaudiowpatch` dependencies.
-- Native Win32 memory & resource controls (`EmptyWorkingSet`, `SetPriorityClass`, `SetProcessAffinityMask`, `NtSetInformationProcess` low disk I/O, `GlobalMemoryStatusEx`).
-- Native Win32 `RegisterHotKey` manager and focus-safe `WS_EX_NOACTIVATE` Cyberpunk 2077 `ClipToast` overlay.
-- Native `windows-latest` GitHub Actions CI/CD + live Win32 LBBDSA (programmatic + pixel-to-pixel visual verification + Permanent Releases).
+- **Glossy Low-Memory OS-Native WebView2 GUI (#9)**: Statically linked `WebView2LoaderStatic.lib` (single portable `.exe`, 0 extra DLLs, ~27 MB active RAM, `0` listening TCP sockets via in-memory `WebResourceRequested` on `https://wir.local/`, `TrySuspend()` + `EmptyWorkingSet()` when hidden to tray).
+- **100% 1:1 Graphical Parity with Python Instant Replay (#10)**: Exact 3 tabs (`Media Metrics`, `System Settings`, `Logs and Console`), all 17 card groups, slide-out `?` Codec & Capture Reference Drawer (all 50 entries), `CommandEditor`, `ProfileManagerWidget`, `HotkeyEdit`, `PathEdit`, `ColorEdit`, independent Export/Filter dropdowns, and glowing `[A]` Archive Mode modal.
+- **100% 1:1 Programmatic Backend Parity (#11)**: `ProcessWatcher` auto-record & per-process profiles, `Test capture now (3 s)`, `Test video + audio + segment codecs together`, `Detect GPUs`, `Rescan` WASAPI outputs, `Check for a newer FFmpeg…`, `Copy diagnostics`, `Save diagnostics zip`, and clip retention enforcement.
+- **Packaged-Archive Clean-Room Unpack LBBDSA**: Verified on `windows-latest` (`Run #24`, 0 CI annotations, 30/30 programmatic gates, live Dashboard FFmpeg playback progression, 0 TCP ports, 0 lingering processes).
+
+## [v5.0.0-cpp23] — 2026-12-12
+- Initial pure native `/SUBSYSTEM:WINDOWS` Win32 + GDI+ desktop build replacing the earlier HTTP webserve tool.
