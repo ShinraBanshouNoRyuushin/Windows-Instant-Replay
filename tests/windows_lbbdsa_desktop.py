@@ -110,6 +110,13 @@ def main():
     pyir_proc = None
     pyir_hwnd = None
     if pyir_script and pyir_script.exists():
+        # Copy runner ffmpeg/ffprobe into pyir essentials/ so original Python GUI opens cleanly without 'FFmpeg not found' modal
+        ess_dir = pyir_script.parent / "essentials"
+        ess_dir.mkdir(exist_ok=True)
+        for tool_name in ("ffmpeg", "ffprobe"):
+            found = shutil.which(tool_name)
+            if found and not (ess_dir / f"{tool_name}.exe").exists():
+                shutil.copy2(found, ess_dir / f"{tool_name}.exe")
         print(f"Launching original Python Instant Replay: {pyir_script}", flush=True)
         pyir_env = os.environ.copy()
         pyir_env["QT_OPENGL"] = "software"
@@ -206,6 +213,13 @@ def main():
     user32.PostMessageW(helper_hwnd, WM_WIR_PREV_TOAST, 0, 0)
     time.sleep(0.9)
     snap(out_dir / "08_slint_clip_toast_overlay.png")
+
+    # Capture 09: Full-Width 2-Column Slint Cyberpunk Desktop View
+    place_window(slint_hwnd, 0, 0, sw, usable_h)
+    user32.SetForegroundWindow(slint_hwnd)
+    user32.PostMessageW(helper_hwnd, WM_WIR_SWITCH_TAB, 0, 0)
+    time.sleep(1.0)
+    snap(out_dir / "09_slint_fullwidth_2col.png")
 
     # Verify discrete logs/wcpp23_log_*.log
     log_dir = exe.parent / "logs"

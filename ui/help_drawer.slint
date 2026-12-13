@@ -24,7 +24,7 @@ export component HelpDrawer inherits Rectangle {
     Rectangle {
         x: parent.width - self.width;
         y: 0px;
-        width: min(560px, parent.width - 40px);
+        width: min(560px, parent.width - 20px);
         height: parent.height;
         background: #11141e;
         border-color: Theme.border;
@@ -49,7 +49,7 @@ export component HelpDrawer inherits Rectangle {
                     vertical-alignment: center;
                 }
                 CyberButton {
-                    text: "✕ Close";
+                    text: "X Close";
                     variant: "danger";
                     clicked => { root.close-requested(); }
                 }
@@ -57,13 +57,13 @@ export component HelpDrawer inherits Rectangle {
 
             // Category filter pills
             HorizontalLayout {
-                spacing: 6px;
-                CyberButton { text: "All (50)"; checked: root.active-category == "all"; clicked => { root.active-category = "all"; root.category-selected("all"); } }
-                CyberButton { text: "Video (17)"; checked: root.active-category == "video"; clicked => { root.active-category = "video"; root.category-selected("video"); } }
-                CyberButton { text: "Audio (14)"; checked: root.active-category == "audio"; clicked => { root.active-category = "audio"; root.category-selected("audio"); } }
-                CyberButton { text: "Segment (11)"; checked: root.active-category == "segment"; clicked => { root.active-category = "segment"; root.category-selected("segment"); } }
-                CyberButton { text: "Ring (4)"; checked: root.active-category == "ring"; clicked => { root.active-category = "ring"; root.category-selected("ring"); } }
-                CyberButton { text: "Capture (4)"; checked: root.active-category == "capture"; clicked => { root.active-category = "capture"; root.category-selected("capture"); } }
+                spacing: 4px;
+                CyberButton { text: "All"; checked: root.active-category == "all"; clicked => { root.active-category = "all"; root.category-selected("all"); } }
+                CyberButton { text: "Video"; checked: root.active-category == "video"; clicked => { root.active-category = "video"; root.category-selected("video"); } }
+                CyberButton { text: "Audio"; checked: root.active-category == "audio"; clicked => { root.active-category = "audio"; root.category-selected("audio"); } }
+                CyberButton { text: "Segment"; checked: root.active-category == "segment"; clicked => { root.active-category = "segment"; root.category-selected("segment"); } }
+                CyberButton { text: "Ring"; checked: root.active-category == "ring"; clicked => { root.active-category = "ring"; root.category-selected("ring"); } }
+                CyberButton { text: "Capture"; checked: root.active-category == "capture"; clicked => { root.active-category = "capture"; root.category-selected("capture"); } }
             }
 
             // Search input

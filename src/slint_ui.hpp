@@ -425,13 +425,17 @@ class SlintDesktopApp {
 
         auto add_from_help = [&](const std::string& cat) {
             const auto& hd = helpdata_json();
-            if (hd.contains(cat) && hd[cat].is_array()) {
-                for (const auto& e : hd[cat]) {
-                    std::string nm = e.value("name", std::string(""));
+            if (hd.contains(cat) && hd[cat].is_object()) {
+                for (auto it = hd[cat].begin(); it != hd[cat].end(); ++it) {
+                    std::string nm = it.key();
+                    std::string sum;
+                    if (it.value().is_array() && !it.value().empty() && it.value()[0].is_string()) {
+                        sum = it.value()[0].get<std::string>();
+                    }
                     DropdownChoice ch{};
                     ch.value = slint_detail::sstr(nm);
-                    ch.description = slint_detail::sstr(e.value("summary", std::string("")));
-                    ch.is_hw = e.value("hw", false) || nm.find("nvenc") != std::string::npos ||
+                    ch.description = slint_detail::sstr(sum);
+                    ch.is_hw = nm.find("nvenc") != std::string::npos ||
                                nm.find("amf") != std::string::npos || nm.find("qsv") != std::string::npos;
                     ch.selected = (nm == cur_s);
                     choices.push_back(std::move(ch));
@@ -497,12 +501,23 @@ class SlintDesktopApp {
             ? std::vector<std::string>{"video", "audio", "segment", "ring", "capture"}
             : std::vector<std::string>{category};
         for (const auto& c : cats) {
-            if (!hd.contains(c) || !hd[c].is_array()) continue;
-            for (const auto& e : hd[c]) {
-                std::string nm = e.value("name", std::string(""));
-                std::string sum = e.value("summary", std::string(""));
-                std::string det = e.value("details", e.value("notes", std::string("")));
-                if (det.empty() && e.contains("params") && e["params"].is_string()) det = e["params"].get<std::string>();
+            if (!hd.contains(c) || !hd[c].is_object()) continue;
+            for (auto it = hd[c].begin(); it != hd[c].end(); ++it) {
+                std::string nm = it.key();
+                std::string sum, det;
+                if (it.value().is_array()) {
+                    const auto& arr = it.value();
+                    if (arr.size() > 0 && arr[0].is_string()) sum = arr[0].get<std::string>();
+                    if (arr.size() > 1 && arr[1].is_string()) {
+                        if (!sum.empty()) sum += " — ";
+                        sum += arr[1].get<std::string>();
+                    }
+                    if (arr.size() > 2 && arr[2].is_string()) det = "Best for: " + arr[2].get<std::string>();
+                    if (arr.size() > 3 && arr[3].is_string()) {
+                        if (!det.empty()) det += " | ";
+                        det += arr[3].get<std::string>();
+                    }
+                }
                 if (!ql.empty()) {
                     std::string hay = nm + " " + sum + " " + det + " " + c;
                     std::transform(hay.begin(), hay.end(), hay.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
@@ -513,7 +528,7 @@ class SlintDesktopApp {
                 hi.name = slint_detail::sstr(nm);
                 hi.summary = slint_detail::sstr(sum);
                 hi.details = slint_detail::sstr(det);
-                hi.is_hw = e.value("hw", false) || nm.find("nvenc") != std::string::npos ||
+                hi.is_hw = nm.find("nvenc") != std::string::npos ||
                            nm.find("amf") != std::string::npos || nm.find("qsv") != std::string::npos;
                 items.push_back(std::move(hi));
             }

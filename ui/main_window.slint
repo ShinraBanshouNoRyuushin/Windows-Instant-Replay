@@ -8,7 +8,7 @@ export component MainWindow inherits Window {
     title: "Windows Instant Replay 9.0.0-cpp23";
     preferred-width: 1280px;
     preferred-height: 820px;
-    min-width: 620px;
+    min-width: 480px;
     min-height: 520px;
     background: Theme.bg;
 
@@ -215,18 +215,24 @@ export component MainWindow inherits Window {
                     }
 
                     Rectangle { horizontal-stretch: 1; }
+                }
 
+                // Row 2: Action buttons (exact 1:1 with pyir_gui.py)
+                HorizontalLayout {
+                    spacing: 6px;
                     CyberButton {
+                        horizontal-stretch: 1;
                         text: root.is-recording ? "Turn Off" : "Turn On";
                         variant: root.is-recording ? "danger" : "primary";
                         clicked => { root.toggle-recording(); }
                     }
                     CyberButton {
+                        horizontal-stretch: 1;
                         text: "Save clip";
                         clicked => { root.save-clip-now(); }
                     }
                     CyberButton {
-                        text: "Dashboard";
+                        text: "Clips";
                         clicked => { root.open-dashboard(); }
                     }
                     CyberButton {
@@ -294,7 +300,7 @@ export component MainWindow inherits Window {
                     { name: "Logs and Console" },
                 ]: Rectangle {
                     height: 34px;
-                    min-width: 150px;
+                    horizontal-stretch: 1;
                     border-top-left-radius: 8px;
                     border-top-right-radius: 8px;
                     background: root.active-tab == idx ? Theme.tab-active : Theme.tab-bg;
@@ -330,12 +336,12 @@ export component MainWindow inherits Window {
                 border-radius: 8px;
                 clip: true;
 
-                // TAB 0: MEDIA METRICS (2-column responsive Cyberpunk grid)
+                // TAB 0: MEDIA METRICS (2-column at >= 860px, stacked 1-column at narrow widths)
                 if root.active-tab == 0: ScrollView {
                     width: parent.width;
                     height: parent.height;
-                    content-width: parent.width - 16px;
-                    HorizontalLayout {
+                    viewport-width: parent.width - 14px;
+                    if root.width >= 860px: HorizontalLayout {
                         padding: 10px;
                         spacing: 10px;
                         alignment: stretch;
@@ -447,14 +453,40 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
+                    if root.width < 860px: VerticalLayout {
+                        padding: 8px;
+                        spacing: 8px;
+                        for g in root.media-left-groups: GroupCard {
+                            section: g;
+                            text-edited(k, v) => { root.field-text-edited(k, v); }
+                            bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                            open-dropdown(k) => { root.field-open-dropdown(k); }
+                            open-field-help(k) => { root.field-open-help(k); }
+                            open-codec-help(c) => { root.codec-open-help(c); }
+                            test-codec(c) => { root.codec-test(c); }
+                            browse-path(k) => { root.browse-path(k); }
+                            group-action(a) => { root.group-action(a); }
+                        }
+                        for g in root.media-right-groups: GroupCard {
+                            section: g;
+                            text-edited(k, v) => { root.field-text-edited(k, v); }
+                            bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                            open-dropdown(k) => { root.field-open-dropdown(k); }
+                            open-field-help(k) => { root.field-open-help(k); }
+                            open-codec-help(c) => { root.codec-open-help(c); }
+                            test-codec(c) => { root.codec-test(c); }
+                            browse-path(k) => { root.browse-path(k); }
+                            group-action(a) => { root.group-action(a); }
+                        }
+                    }
                 }
 
-                // TAB 1: SYSTEM SETTINGS (2-column responsive Cyberpunk grid of all 11 groups)
+                // TAB 1: SYSTEM SETTINGS (2-column at >= 860px, stacked 1-column at narrow widths)
                 if root.active-tab == 1: ScrollView {
                     width: parent.width;
                     height: parent.height;
-                    content-width: parent.width - 16px;
-                    HorizontalLayout {
+                    viewport-width: parent.width - 14px;
+                    if root.width >= 860px: HorizontalLayout {
                         padding: 10px;
                         spacing: 10px;
                         alignment: stretch;
@@ -491,6 +523,32 @@ export component MainWindow inherits Window {
                                 browse-path(k) => { root.browse-path(k); }
                                 group-action(a) => { root.group-action(a); }
                             }
+                        }
+                    }
+                    if root.width < 860px: VerticalLayout {
+                        padding: 8px;
+                        spacing: 8px;
+                        for g in root.sys-left-groups: GroupCard {
+                            section: g;
+                            text-edited(k, v) => { root.field-text-edited(k, v); }
+                            bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                            open-dropdown(k) => { root.field-open-dropdown(k); }
+                            open-field-help(k) => { root.field-open-help(k); }
+                            open-codec-help(c) => { root.codec-open-help(c); }
+                            test-codec(c) => { root.codec-test(c); }
+                            browse-path(k) => { root.browse-path(k); }
+                            group-action(a) => { root.group-action(a); }
+                        }
+                        for g in root.sys-right-groups: GroupCard {
+                            section: g;
+                            text-edited(k, v) => { root.field-text-edited(k, v); }
+                            bool-toggled(k, b) => { root.field-bool-toggled(k, b); }
+                            open-dropdown(k) => { root.field-open-dropdown(k); }
+                            open-field-help(k) => { root.field-open-help(k); }
+                            open-codec-help(c) => { root.codec-open-help(c); }
+                            test-codec(c) => { root.codec-test(c); }
+                            browse-path(k) => { root.browse-path(k); }
+                            group-action(a) => { root.group-action(a); }
                         }
                     }
                 }
@@ -537,19 +595,19 @@ export component MainWindow inherits Window {
             border-radius: 10px;
 
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 10px;
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 6px;
 
                 Text {
+                    horizontal-stretch: 1;
                     text: root.save-status-text;
                     color: root.has-unsaved-changes ? Theme.accent : Theme.muted;
-                    font-size: 12px;
+                    font-size: 11px;
                     font-weight: root.has-unsaved-changes ? 700 : 400;
                     vertical-alignment: center;
+                    overflow: elide;
                 }
-
-                Rectangle { horizontal-stretch: 1; }
 
                 // Clean Royalty-Free "Made with Slint" badge
                 Rectangle {
@@ -576,7 +634,7 @@ export component MainWindow inherits Window {
 
                 CyberButton {
                     y: 7px;
-                    text: "Reset defaults";
+                    text: "Reset";
                     clicked => { root.reset-defaults(); }
                 }
                 CyberButton {
@@ -586,7 +644,7 @@ export component MainWindow inherits Window {
                 }
                 CyberButton {
                     y: 7px;
-                    text: "Save settings";
+                    text: "Save";
                     variant: "primary";
                     clicked => { root.save-settings(); }
                 }
@@ -625,7 +683,7 @@ export component MainWindow inherits Window {
                         vertical-alignment: center;
                     }
                     CyberButton {
-                        text: "✕";
+                        text: "X";
                         height: 26px;
                         clicked => { root.dropdown-open = false; }
                     }
@@ -744,7 +802,7 @@ export component MainWindow inherits Window {
                         }
                     }
                     CyberButton {
-                        text: "✕";
+                        text: "X";
                         height: 26px;
                         clicked => { root.field-help-open = false; }
                     }

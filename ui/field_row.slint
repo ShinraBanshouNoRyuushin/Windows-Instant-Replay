@@ -20,7 +20,7 @@ export component FieldRow inherits Rectangle {
 
         // Left label column (fixed width matching QFormLayout)
         HorizontalLayout {
-            width: 175px;
+            width: 142px;
             alignment: start;
             Text {
                 text: item.label + ":";
@@ -86,7 +86,7 @@ export component FieldRow inherits Rectangle {
                         border-radius: 4px;
                         background: dd-ta1.has-hover ? Theme.btn-hover : #1a2232;
                         Text {
-                            text: "▾";
+                            text: "v";
                             color: Theme.border;
                             font-size: 12px;
                             horizontal-alignment: center;
@@ -159,7 +159,7 @@ export component FieldRow inherits Rectangle {
                         border-radius: 4px;
                         background: dd-ta2.has-hover ? Theme.btn-hover : #1a2232;
                         Text {
-                            text: "▾";
+                            text: "v";
                             color: Theme.border;
                             font-size: 12px;
                             horizontal-alignment: center;
