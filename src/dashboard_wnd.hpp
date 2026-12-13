@@ -259,11 +259,11 @@ class NativeDashboardWindow {
             buttons_.push_back({id, {tx, ty, tx + bw, ty + 36}, lbl, accent, danger, false});
             tx += bw + 10;
         };
-        push_tr_btn(BTN_PLAY_PAUSE, playing_.load() ? L"⏸ Pause" : L"▶ Play", 108, true, false);
-        push_tr_btn(BTN_RESTART, L"⟲ Restart", 98, false, false);
-        push_tr_btn(BTN_OPEN_EXT, L"External Player", 122, false, false);
+        push_tr_btn(BTN_PLAY_PAUSE, playing_.load() ? L"⏸ Pause" : L"▶ Play", 92, true, false);
+        push_tr_btn(BTN_RESTART, L"⟲ Restart", 86, false, false);
+        push_tr_btn(BTN_OPEN_EXT, L"External", 84, false, false);
         // Delete button right-aligned
-        buttons_.push_back({BTN_DELETE, {video_rc_.right - 96, ty, video_rc_.right, ty + 36}, L"🗑 Delete", false, true, false});
+        buttons_.push_back({BTN_DELETE, {video_rc_.right - 84, ty, video_rc_.right, ty + 36}, L"🗑 Delete", false, true, false});
     }
 
     void paint(HDC hdc, int w, int h) {
@@ -313,7 +313,7 @@ class NativeDashboardWindow {
             Gdiplus::SolidBrush br_dim(Gdiplus::Color(255, 136, 153, 176));
             Gdiplus::SolidBrush br_dark(Gdiplus::Color(255, 9, 10, 15));
 
-            g.DrawString(L"CLIPS DASHBOARD // UNIVERSAL PLAYER", -1, &f_title, Gdiplus::PointF(58.0f, 12.0f), &br_accent);
+            g.DrawString(L"CLIPS DASHBOARD", -1, &f_title, Gdiplus::PointF(58.0f, 12.0f), &br_accent);
             std::wstring sub = std::to_wstring(clips_.size()) + L" clip(s)  •  In-Process libav* Decoder  •  Esc to close";
             g.DrawString(sub.c_str(), -1, &f_sub, Gdiplus::PointF(58.0f, 36.0f), &br_dim);
 
@@ -446,14 +446,20 @@ class NativeDashboardWindow {
                 g.DrawEllipse(&thumb_pen, sx + fw - 7, sy - 3, 14, 14);
             }
 
-            // Timecode & Frame Telemetry
+            // Timecode & Frame Telemetry (bounded cleanly between External and Delete buttons)
             {
                 std::string ts = fmt_time(cur_sec_) + " / " + fmt_time(total_sec_) +
-                                 "   |   Frame " + std::to_string(decoded_frames_.load()) +
-                                 (playing_.load() ? "   [PLAYING]" : "   [PAUSED]");
+                                 "  •  F" + std::to_string(decoded_frames_.load());
+                float tc_x = static_cast<float>(video_rc_.left + 292);
+                float tc_w = std::max(40.0f, static_cast<float>(video_rc_.right - 92) - tc_x);
+                Gdiplus::StringFormat sf_tc;
+                sf_tc.SetAlignment(Gdiplus::StringAlignmentCenter);
+                sf_tc.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+                sf_tc.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+                sf_tc.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
                 g.DrawString(utf8_to_wide(ts).c_str(), -1, &f_mono,
-                             Gdiplus::PointF(static_cast<float>(video_rc_.left + 358), static_cast<float>(seek_rc_.bottom + 24)),
-                             &br_white);
+                             Gdiplus::RectF(tc_x, static_cast<float>(seek_rc_.bottom + 16), tc_w, 36.0f),
+                             &sf_tc, &br_white);
             }
 
             // Render All Glossy Cyberpunk Buttons
