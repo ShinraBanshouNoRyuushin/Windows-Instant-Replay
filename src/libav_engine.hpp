@@ -226,7 +226,8 @@ inline AVPixelFormat pick_video_pix_fmt(const AVCodec* enc, const std::string& e
 inline AVSampleFormat pick_audio_sample_fmt(const AVCodec* enc, const std::string& aenc_name) {
     if (aenc_name == "aac" || aenc_name == "libmp3lame") return AV_SAMPLE_FMT_FLTP;
     if (aenc_name == "libopus") return AV_SAMPLE_FMT_FLT;
-    if (aenc_name == "flac" || aenc_name == "alac" || aenc_name == "pcm_s16le") return AV_SAMPLE_FMT_S16;
+    if (aenc_name == "alac") return AV_SAMPLE_FMT_S16P;
+    if (aenc_name == "flac" || aenc_name == "pcm_s16le") return AV_SAMPLE_FMT_S16;
     if (aenc_name == "pcm_s24le" || aenc_name == "s302m") return AV_SAMPLE_FMT_S32;
     (void)enc;
     return AV_SAMPLE_FMT_FLTP;
