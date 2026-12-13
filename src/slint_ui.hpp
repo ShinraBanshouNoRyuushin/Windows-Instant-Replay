@@ -80,7 +80,7 @@ inline std::string fmt_log_ts(double epoch_s) {
 }
 
 inline slint::SharedString sstr(const std::string& s) {
-    return slint::SharedString(s.c_str(), s.size());
+    return slint::SharedString(std::string_view(s));
 }
 
 inline std::string to_std(const slint::SharedString& s) {
@@ -1140,7 +1140,7 @@ public:
         if (!start_minimized) {
             ui_->show();
         }
-        slint::run_event_loop_until_quit();
+        slint::run_event_loop(slint::EventLoopMode::RunUntilQuit);
         return 0;
     }
 };
