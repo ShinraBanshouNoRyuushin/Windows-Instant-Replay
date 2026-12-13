@@ -1,5 +1,5 @@
 """
-Windows Instant Replay v6.0.0-cpp23 — Stress-Test LBBDSA Desktop Verification Suite.
+Windows Instant Replay v7.0.0-cpp23 — Stress-Test LBBDSA Desktop Verification Suite.
 
 Runs on windows-latest strictly against the UNPACKED shipping release binary:
   1. PE Subsystem == 2 (Windows GUI, /SUBSYSTEM:WINDOWS)
@@ -86,9 +86,23 @@ def main():
     print(f"[LBBDSA] PE Subsystem = {sub} (expected 2 = IMAGE_SUBSYSTEM_WINDOWS_GUI)")
     assert sub == 2, f"Expected Windows GUI subsystem 2, got {sub}"
 
-    # 2. Run --self-test
-    print("[LBBDSA] Running programmatic --self-test...")
-    st = subprocess.run([exe_path, "--self-test"], capture_output=True, text=True, timeout=120)
+    # 1b. Verify ZERO external ffmpeg.exe / ffprobe.exe bundled in shipping release folder
+    exe_dir = os.path.dirname(exe_path)
+    assert not os.path.exists(os.path.join(exe_dir, "ffmpeg.exe")), "ffmpeg.exe must NOT be bundled!"
+    assert not os.path.exists(os.path.join(exe_dir, "ffprobe.exe")), "ffprobe.exe must NOT be bundled!"
+    dlls = [f for f in os.listdir(exe_dir) if f.lower().endswith(".dll")]
+    print(f"[LBBDSA] Unpacked runtime DLLs ({len(dlls)}): {sorted(dlls)}")
+    assert len(dlls) == 5, f"Expected exactly 5 embedded libav* DLLs, found {len(dlls)}: {dlls}"
+
+    # Build a sanitized child environment with ffmpeg removed from PATH to prove 100% standalone operation
+    clean_env = os.environ.copy()
+    path_parts = [d for d in clean_env.get("PATH", "").split(os.pathsep)
+                  if d and not os.path.exists(os.path.join(d, "ffmpeg.exe"))]
+    clean_env["PATH"] = os.pathsep.join(path_parts)
+
+    # 2. Run --self-test (with ZERO ffmpeg.exe on PATH)
+    print("[LBBDSA] Running programmatic --self-test (clean PATH, 0 external ffmpeg.exe)...")
+    st = subprocess.run([exe_path, "--self-test"], capture_output=True, text=True, timeout=120, env=clean_env)
     print(st.stdout)
     if st.stderr:
         print(st.stderr, file=sys.stderr)
@@ -96,7 +110,7 @@ def main():
 
     # 3. Start gdigrab MP4 walkthrough recording
     ffmpeg_bin = shutil.which("ffmpeg")
-    mp4_path = os.path.join(out_dir, "v6_desktop_walkthrough.mp4")
+    mp4_path = os.path.join(out_dir, "v7_desktop_walkthrough.mp4")
     rec_proc = None
     if ffmpeg_bin:
         rec_proc = subprocess.Popen(
@@ -108,7 +122,7 @@ def main():
 
     # 4. Launch real unpacked desktop app with --seed-demo-clip
     print(f"[LBBDSA] Launching shipping binary: {exe_path}")
-    app = subprocess.Popen([exe_path, "--seed-demo-clip"], cwd=os.path.dirname(exe_path))
+    app = subprocess.Popen([exe_path, "--seed-demo-clip"], cwd=os.path.dirname(exe_path), env=clean_env)
     try:
         hwnd = find_wnd("WIR_NativeDesktopMainWnd", timeout=35.0)
         assert hwnd != 0, "Main window WIR_NativeDesktopMainWnd did not appear"

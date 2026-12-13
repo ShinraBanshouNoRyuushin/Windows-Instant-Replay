@@ -147,6 +147,23 @@ class NativeDashboardWindow {
 
         std::string ffm = ffmpeg_bin_;
         dec_th_ = std::thread([this, ffm, path, start_sec]() {
+#ifdef WIR_HAS_LIBAV
+            (void)ffm;
+            libav_decode_video_loop(path, start_sec, VID_W, VID_H, VID_FPS, stop_dec_, playing_,
+                [this](std::vector<uint8_t>&& bgr, double pts_s) {
+                    {
+                        std::lock_guard<std::mutex> lk(frame_mu_);
+                        frame_bgr_ = std::move(bgr);
+                        has_frame_ = true;
+                    }
+                    int f = decoded_frames_.fetch_add(1) + 1;
+                    cur_sec_ = (pts_s > 0.0) ? pts_s : (static_cast<double>(f) / VID_FPS);
+                    if (hwnd_) PostMessageW(hwnd_, WM_APP + 101, 0, 0);
+                });
+            playing_.store(false);
+            if (hwnd_) PostMessageW(hwnd_, WM_APP + 102, 0, 0);
+            return;
+#endif
             char ss_buf[32];
             std::snprintf(ss_buf, sizeof(ss_buf), "%.3f", std::max(0.0, start_sec));
             std::string cmd = "\"" + ffm + "\" -hide_banner -loglevel error -ss " + ss_buf +

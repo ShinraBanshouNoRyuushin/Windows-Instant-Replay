@@ -18,6 +18,7 @@
 
 #include "json.hpp"
 #include "log.hpp"
+#include "libav_engine.hpp"
 #include "paths.hpp"
 
 #ifdef _WIN32
@@ -365,6 +366,14 @@ inline std::pair<std::string, std::string> find_ffmpeg_in_dir(const std::filesys
 
 inline ResolvedTools resolve_ffmpeg_tools(const std::string& source, const std::string& custom_dir = "") {
     ResolvedTools out;
+#ifdef WIR_HAS_LIBAV
+    (void)source; (void)custom_dir;
+    init_libav_logging();
+    out.ffmpeg = "embedded:libav*";
+    out.ffprobe = "embedded:libav*";
+    out.where = "embedded in-process libav* 9.1 (zero external exe)";
+    return out;
+#endif
     if (source == "custom") {
         if (custom_dir.empty()) { out.error = "no FFmpeg folder has been chosen"; return out; }
         auto [ff, fp] = find_ffmpeg_in_dir(custom_dir);
@@ -397,6 +406,10 @@ inline ResolvedTools resolve_ffmpeg_tools(const std::string& source, const std::
 }
 
 inline std::string ffmpeg_version(const std::string& ffmpeg_path) {
+#ifdef WIR_HAS_LIBAV
+    (void)ffmpeg_path;
+    return libav_version_string();
+#endif
     if (ffmpeg_path.empty()) return {};
     auto r = run_process_capture("\"" + ffmpeg_path + "\" -version", 8000);
     if (r.exit_code != 0) return {};
@@ -416,6 +429,10 @@ inline bool ffmpeg_has_filter(const std::string& ffmpeg_path, const std::string&
 }
 
 inline double probe_duration_seconds(const std::string& ffprobe_path, const std::filesystem::path& media_path) {
+#ifdef WIR_HAS_LIBAV
+    (void)ffprobe_path;
+    return libav_probe_duration_seconds(media_path);
+#endif
     if (ffprobe_path.empty()) return 0.0;
     auto r = run_process_capture(
         "\"" + ffprobe_path + "\" -v error -show_entries format=duration -of default=nw=1:nk=1 \"" + media_path.string() + "\"",
@@ -424,6 +441,26 @@ inline double probe_duration_seconds(const std::string& ffprobe_path, const std:
 }
 
 inline nlohmann::json test_codec_now(const std::string& ffmpeg_path, const std::string& kind, const nlohmann::json& cfg) {
+#ifdef WIR_HAS_LIBAV
+    (void)ffmpeg_path;
+    if (kind == "video") {
+        std::string enc = cfg.value("video_encoder", std::string("libx264"));
+        auto r = libav_test_codecs_together(enc, "none", "matroska", 30, 48000, 2, cfg.value("rate_control", std::string("vbr")) == "lossless");
+        return {{"ok", r.value("ok", false)}, {"summary", r.value("summary", r.value("error", std::string("failed")))},
+                {"lines", nlohmann::json::array({r.value("summary", r.value("error", std::string("")))})}};
+    } else if (kind == "audio") {
+        std::string ac = cfg.value("audio_codec", std::string("aac"));
+        std::string cont = (ac == "s302m") ? "mpegts" : "matroska";
+        auto r = libav_test_codecs_together("libx264", ac, cont, 30, cfg.value("audio_sample_rate", 48000), cfg.value("audio_channels", 2), false);
+        return {{"ok", r.value("ok", false)}, {"summary", r.value("summary", r.value("error", std::string("failed")))},
+                {"lines", nlohmann::json::array({r.value("summary", r.value("error", std::string("")))})}};
+    } else {
+        std::string fmt = (kind == "ring") ? cfg.value("ring_format", std::string("mpegts")) : cfg.value("segment_format", std::string("mpegts"));
+        auto r = libav_test_codecs_together("libx264", "aac", fmt, 30, 48000, 2, false);
+        return {{"ok", r.value("ok", false)}, {"summary", r.value("summary", r.value("error", std::string("failed")))},
+                {"lines", nlohmann::json::array({r.value("summary", r.value("error", std::string("")))})}};
+    }
+#endif
     if (ffmpeg_path.empty()) return {{"ok", false}, {"summary", "FFmpeg not found"}, {"lines", nlohmann::json::array()}};
     std::string cmd;
     if (kind == "video") {

@@ -1,6 +1,6 @@
 #pragma once
 /**
- * Glossy Cyberpunk 2077 2.5D HUD Frontend for Windows Instant Replay v6.0.0-cpp23.
+ * Glossy Cyberpunk 2077 2.5D HUD Frontend for Windows Instant Replay v7.0.0-cpp23.
  *
  * Served purely in-memory via OS-Native Microsoft Edge WebView2 WebResourceRequested
  * (https://wir.local/index.html) with ZERO listening TCP sockets and native PostWebMessageAsJson IPC.
@@ -16,7 +16,7 @@ inline constexpr std::string_view EMBEDDED_UI_HTML = R"WIR_HTML(<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Windows Instant Replay v6.0.0</title>
+<title>Windows Instant Replay v7.0.0</title>
 <style>
 :root {
   --bg-void: #0a0b10;
@@ -443,7 +443,7 @@ select option { background: #10131e; color: #f2f5fa; }
       <div class="brand-meta">
         <div class="brand-row">
           <span class="brand-title">Windows Instant Replay</span>
-          <span class="ver-pill">v6.0.0 C++23</span>
+          <span class="ver-pill">v7.0.0 C++23 • LIBAV*</span>
           <span id="statePill" class="state-pill"><span class="dot"></span><span id="stateText">STOPPED</span></span>
           <span id="profilePill" class="ver-pill" style="display:none;color:#fcee0a;border-color:#fcee0a;"></span>
         </div>

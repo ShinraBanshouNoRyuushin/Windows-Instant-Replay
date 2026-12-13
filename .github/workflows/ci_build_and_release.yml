@@ -1,4 +1,4 @@
-name: Build, Stress-Test LBBDSA & Release (C++23 Native WebView2)
+name: Build, Stress-Test LBBDSA & Release (v7.0.0 C++23 Embedded libav*)
 
 on:
   push:
@@ -11,9 +11,13 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: wir-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-lbbdsa-windows:
-    name: Windows x64 C++23 Build + Clean-Room Unpack LBBDSA
+    name: Windows x64 C++23 Embedded libav* Build + Clean-Room Unpack LBBDSA
     runs-on: windows-latest
 
     steps:
@@ -33,31 +37,60 @@ jobs:
           if (!(Test-Path "$dest/build/native/x64/WebView2LoaderStatic.lib")) { throw "WebView2LoaderStatic.lib missing!" }
           Write-Host "WebView2 SDK $ver installed to $dest"
 
-      - name: Configure CMake (MSVC x64 C++23)
+      - name: Download Embedded FFmpeg 9.1 Shared SDK (libav* headers + MSVC .lib + runtime DLLs)
+        shell: pwsh
+        run: |
+          $url = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip"
+          $zip = "$env:RUNNER_TEMP\ffmpeg_shared.zip"
+          $ext = "$env:RUNNER_TEMP\ffmpeg_shared_ext"
+          $dest = "third_party/ffmpeg"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $ext -Force
+          $root = (Get-ChildItem -Directory $ext | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item -Recurse -Force "$root\include" "$dest\include"
+          Copy-Item -Recurse -Force "$root\lib" "$dest\lib"
+          Copy-Item -Recurse -Force "$root\bin" "$dest\bin"
+          if (!(Test-Path "$dest/include/libavcodec/avcodec.h")) { throw "avcodec.h missing!" }
+          if (!(Test-Path "$dest/lib/avcodec.lib")) { throw "avcodec.lib missing!" }
+          Get-ChildItem "$dest/bin/*.dll" | Select-Object Name, Length
+
+      - name: Configure CMake (MSVC x64 C++23 + WebView2 + Embedded libav*)
         shell: pwsh
         run: |
           cmake -S . -B build -A x64
 
-      - name: Build WindowsInstantReplay (Release)
+      - name: Build WindowsInstantReplay v7.0.0 (Release)
         shell: pwsh
         run: |
           cmake --build build --config Release --parallel
 
-      - name: Package Portable Release ZIP + SHA256SUMS
+      - name: Package Portable Release ZIP (Zero External ffmpeg.exe / ffprobe.exe) + SHA256SUMS
         shell: pwsh
         run: |
-          $stage = "release_stage/WindowsInstantReplay_v6.0.0_Cpp23_Win64"
+          $stage = "release_stage/WindowsInstantReplay_v7.0.0_Cpp23_Win64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "build/Release/WindowsInstantReplay.exe" "$stage/WindowsInstantReplay.exe"
+          # Bundle ONLY the 5 linked libav* runtime DLLs (NO ffmpeg.exe, NO ffprobe.exe, NO ffplay.exe, NO avfilter/avdevice)
+          foreach ($pat in @("avcodec-*.dll", "avformat-*.dll", "avutil-*.dll", "swscale-*.dll", "swresample-*.dll")) {
+            $matches = Get-ChildItem "third_party/ffmpeg/bin/$pat"
+            if ($matches.Count -eq 0) { throw "Required runtime DLL missing: $pat" }
+            foreach ($m in $matches) { Copy-Item $m.FullName "$stage/$($m.Name)" }
+          }
+          if (Test-Path "$stage/ffmpeg.exe") { throw "ffmpeg.exe must NOT be bundled!" }
+          if (Test-Path "$stage/ffprobe.exe") { throw "ffprobe.exe must NOT be bundled!" }
           Copy-Item "README.md" "$stage/README.md"
           Copy-Item "LICENSE" "$stage/LICENSE"
           Copy-Item "CHANGELOG.md" "$stage/CHANGELOG.md"
-          Compress-Archive -Path "$stage/*" -DestinationPath "WindowsInstantReplay_v6.0.0_Cpp23_Win64.zip" -Force
-          $hash = (Get-FileHash "WindowsInstantReplay_v6.0.0_Cpp23_Win64.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  WindowsInstantReplay_v6.0.0_Cpp23_Win64.zip" | Out-File -Encoding ascii "SHA256SUMS.txt"
+          Get-ChildItem $stage | Format-Table Name, Length -AutoSize
+          Compress-Archive -Path "$stage/*" -DestinationPath "WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip" -Force
+          $zipSize = (Get-Item "WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip").Length
+          Write-Host ("Packaged ZIP size: {0:N2} MB ({1} bytes)" -f ($zipSize / 1MB), $zipSize)
+          $hash = (Get-FileHash "WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip" | Out-File -Encoding ascii "SHA256SUMS.txt"
           Get-Content "SHA256SUMS.txt"
 
-      - name: Install FFmpeg + Python QA Dependencies (Pillow, numpy)
+      - name: Install Python QA Dependencies (Pillow, numpy) + Runner MP4 Screen Recorder
         shell: pwsh
         run: |
           python -m pip install --upgrade pip pillow numpy
@@ -65,34 +98,33 @@ jobs:
             choco install ffmpeg --no-progress -y
             $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
           }
-          ffmpeg -version | Select-Object -First 2
 
-      - name: Packaged-Archive Clean-Room Unpack & Stress-Test LBBDSA
+      - name: Packaged-Archive Clean-Room Unpack & Stress-Test LBBDSA (Zero External FFmpeg PATH)
         shell: pwsh
         run: |
-          $clean = "$env:RUNNER_TEMP\clean_unpack_v6"
+          $clean = "$env:RUNNER_TEMP\clean_unpack_v7"
           if (Test-Path $clean) { Remove-Item -Recurse -Force $clean }
           New-Item -ItemType Directory -Force -Path $clean | Out-Null
-          Expand-Archive -Path "WindowsInstantReplay_v6.0.0_Cpp23_Win64.zip" -DestinationPath $clean -Force
+          Expand-Archive -Path "WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip" -DestinationPath $clean -Force
           $exe = Join-Path $clean "WindowsInstantReplay.exe"
           python tests/windows_lbbdsa_desktop.py $exe lbbdsa_evidence
 
       - name: Upload LBBDSA Evidence Artifact
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: lbbdsa-v6-evidence
+          name: lbbdsa-v7-evidence
           path: |
             lbbdsa_evidence/
-            WindowsInstantReplay_v6.0.0_Cpp23_Win64.zip
+            WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip
             SHA256SUMS.txt
           retention-days: 14
 
       - name: Publish GitHub Release on Tag
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
-            WindowsInstantReplay_v6.0.0_Cpp23_Win64.zip
+            WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip
             SHA256SUMS.txt
           generate_release_notes: true

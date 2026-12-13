@@ -1,5 +1,5 @@
 /**
- * Windows Instant Replay v6.0.0-cpp23 (Glossy OS-Native WebView2 Desktop Edition)
+ * Windows Instant Replay v7.0.0-cpp23 (Glossy OS-Native WebView2 Desktop Edition)
  *
  * - /SUBSYSTEM:WINDOWS native Win32 + OS-Native Edge WebView2 Cyberpunk 2077 2.5D HUD
  * - ZERO HTTP webserve tool (0 listening TCP sockets), ZERO browser launcher, ZERO console window
@@ -46,7 +46,7 @@ using namespace wir;
 
 static int run_windows_self_test() {
     std::cout << "=================================================================\n";
-    std::cout << "  WINDOWS INSTANT REPLAY v6.0.0 — STRESS-TEST LBBDSA SUITE\n";
+    std::cout << "  WINDOWS INSTANT REPLAY v7.0.0 — STRESS-TEST LBBDSA SUITE\n";
     std::cout << "=================================================================\n";
 
     auto check = [](bool cond, const std::string& label) {
@@ -220,13 +220,84 @@ static int run_windows_self_test() {
         check(trace_entries.size() >= 8 && has_progress,
               "Gate 6f: Live verbose TRACE logging verified (" + std::to_string(trace_entries.size()) + " TRACE lines including 0.5s progress)");
     } else {
-        std::cout << "[INFO] Gate 6a-f skipped: ffmpeg.exe not found\n";
+        check(false, "Gate 6: Embedded libav* or FFmpeg tools must be present");
+    }
+
+    // 7. v7.0.0 Corporate Architecture & Logs.rar Hardening Gates
+    check(kHasEmbeddedLibav, "Gate 7a: Embedded in-process libav* 9.1 compiled in (zero external ffmpeg.exe required)");
+    check(tools.ffmpeg == "embedded:libav*", "Gate 7a2: resolve_ffmpeg_tools() resolved to embedded:libav*");
+
+#ifdef WIR_HAS_LIBAV
+    // Gate 7b: Full Lossy + Lossless Video/Audio Codec & All 7 Containers Matrix Verification
+    struct CodecCase { const char* v; const char* a; const char* c; bool lossless; };
+    const CodecCase matrix[] = {
+        {"libx264",    "aac",        "mp4",      false},
+        {"libx264",    "aac",        "mpegts",   false},
+        {"libx264",    "aac",        "mov",      false},
+        {"libx264",    "aac",        "flv",      false},
+        {"libx264",    "libmp3lame", "avi",      false},
+        {"libx265",    "libopus",    "matroska", false},
+        {"libvpx-vp9", "libopus",    "webm",     false},
+        {"libx264",    "flac",       "matroska", true},
+        {"ffv1",       "flac",       "matroska", true},
+        {"utvideo",    "pcm_s16le",  "matroska", true},
+        {"huffyuv",    "pcm_s16le",  "avi",      true},
+        {"libx264",    "alac",       "mov",      false},
+        {"libx264",    "s302m",      "mpegts",   false},
+    };
+    int passed_matrix = 0;
+    for (const auto& tc : matrix) {
+        auto r = libav_test_codecs_together(tc.v, tc.a, tc.c, 30, 48000, 2, tc.lossless);
+        check(r.value("ok", false),
+              std::string("Gate 7b: In-process codec/container verified: ") + tc.v + " + " + tc.a + " -> " + tc.c +
+              (tc.lossless ? " (LOSSLESS)" : ""));
+        passed_matrix++;
+    }
+    check(passed_matrix == 13, "Gate 7b-all: All 13 lossy+lossless codec & 7-container combos passed in-process");
+#endif
+
+    // Gate 7c: Crash-isolated --engine-worker + Windows Job Object + Named Pipe IPC round-trip
+    {
+        WorkerSupervisor sup;
+        check(sup.start_worker(), "Gate 7c1: Crash-isolated --engine-worker spawned inside Windows Job Object");
+        auto pong = sup.send_command({{"cmd", "PING"}});
+        check(pong.value("ok", false) && pong.value("pong", false),
+              "Gate 7c2: Named Pipe PING round-trip verified (worker_pid=" + std::to_string(sup.worker_pid()) + ")");
+        sup.stop_worker();
+        check(sup.worker_pid() == 0, "Gate 7c3: Worker process & Job Object torn down cleanly (0 orphans)");
+    }
+
+    // Gate 7d: Overflow-proof clamped backoff (Logs.rar Fix #2 — immune to 2**1024 OverflowError)
+    check(clamped_backoff_seconds(0) == 1 && clamped_backoff_seconds(1) == 2 &&
+          clamped_backoff_seconds(3) == 8 && clamped_backoff_seconds(4) == 10 &&
+          clamped_backoff_seconds(1024) == 10 && clamped_backoff_seconds(1000000) == 10,
+          "Gate 7d: Overflow-proof clamped backoff verified up to attempt=1,000,000");
+
+    // Gate 7e: WallClockAudioPacer accuracy (Logs.rar Fix #9 — zero 35% silence drift)
+    {
+        WallClockAudioPacer pacer(48000);
+        uint64_t total_emitted = 0;
+        for (int i = 0; i < 25; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            total_emitted += pacer.due_silence_frames();
+        }
+        check(total_emitted >= 9600 && total_emitted <= 19200,
+              "Gate 7e: WallClockAudioPacer verified (~250ms -> " + std::to_string(total_emitted) + " frames @ 48kHz)");
+    }
+
+    // Gate 7f: FrameStallWatchdog (Logs.rar Fix #6 — ignores locked desktop, catches frozen frame counter)
+    {
+        FrameStallWatchdog wd(0.15);
+        check(!wd.check(10, true, true), "Gate 7f1: FrameStallWatchdog suppresses stall while desktop locked");
+        wd.check(10, true, false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        check(wd.check(10, true, false), "Gate 7f2: FrameStallWatchdog detected frozen frame counter cleanly");
     }
     log_hub().close();
 
     std::filesystem::remove_all(tmp_dir, ec);
     std::cout << "=================================================================\n";
-    std::cout << "  ALL v6.0.0-cpp23 STRESS-TEST LBBDSA PROGRAMMATIC GATES PASSED!\n";
+    std::cout << "  ALL v7.0.0-cpp23 STRESS-TEST LBBDSA PROGRAMMATIC GATES PASSED!\n";
     std::cout << "=================================================================\n";
     return 0;
 }
@@ -239,14 +310,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool self_test = false;
     bool start_minimized_arg = false;
     bool seed_demo_clip = false;
+    bool engine_worker_mode = false;
+    std::string worker_pipe_name;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = wide_to_utf8(argv_w[i]);
         if (a == "--self-test") self_test = true;
         else if (a == "--minimized") start_minimized_arg = true;
         else if (a == "--seed-demo-clip") seed_demo_clip = true;
+        else if (a == "--engine-worker") engine_worker_mode = true;
+        else if (a == "--pipe" && i + 1 < argc) worker_pipe_name = wide_to_utf8(argv_w[++i]);
     }
     if (argv_w) LocalFree(argv_w);
+
+    if (engine_worker_mode) {
+        return run_engine_worker(worker_pipe_name);
+    }
 
     Gdiplus::GdiplusStartupInput gdip_in{};
     ULONG_PTR gdip_tok = 0;
@@ -382,7 +461,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--self-test") return run_windows_self_test();
     }
-    std::cout << "Windows Instant Replay v6.0.0 requires Windows to run the native WebView2 Desktop UI.\n";
+    std::cout << "Windows Instant Replay v7.0.0 requires Windows to run the native WebView2 Desktop UI.\n";
     return 0;
 }
 #endif

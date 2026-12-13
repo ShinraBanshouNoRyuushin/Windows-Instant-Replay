@@ -551,7 +551,7 @@ public:
 
     std::string build_diagnostics_text(const nlohmann::json& cfg, const nlohmann::json& status) const {
         std::ostringstream oss;
-        oss << "=== Windows Instant Replay v6.0.0-cpp23 Diagnostics ===\n";
+        oss << "=== Windows Instant Replay v7.0.0-cpp23 Diagnostics ===\n";
         oss << "Timestamp: " << format_timestamp(now_epoch_seconds(), true) << "\n";
         oss << "Log Status: " << status_json().dump(2) << "\n\n";
         oss << "Engine Status: " << status.dump(2) << "\n\n";

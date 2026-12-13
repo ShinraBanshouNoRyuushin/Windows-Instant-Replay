@@ -1,6 +1,6 @@
 #pragma once
 /**
- * OS-Native Microsoft Edge WebView2 Desktop Host for Windows Instant Replay v6.0.0-cpp23.
+ * OS-Native Microsoft Edge WebView2 Desktop Host for Windows Instant Replay v7.0.0-cpp23.
  *
  * - /SUBSYSTEM:WINDOWS native Win32 host window (WIR_NativeDesktopMainWnd)
  * - ZERO listening TCP sockets (0 HTTP ports): serves EMBEDDED_UI_HTML purely in-memory
@@ -27,6 +27,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <windows.h>
+#include <wtsapi32.h>
 
 #if defined(WIR_HAS_WEBVIEW2) && WIR_HAS_WEBVIEW2
 #include <WebView2.h>
@@ -619,7 +620,13 @@ class WebViewDesktopApp {
                 DestroyWindow(hwnd);
                 return 0;
             }
+            case WM_WTSSESSION_CHANGE: {
+                if (wp == WTS_SESSION_LOCK) self->engine_.set_session_locked(true);
+                else if (wp == WTS_SESSION_UNLOCK) self->engine_.set_session_locked(false);
+                return 0;
+            }
             case WM_DESTROY: {
+                WTSUnRegisterSessionNotification(hwnd);
                 self->tray_.remove();
 #if defined(WIR_HAS_WEBVIEW2) && WIR_HAS_WEBVIEW2
                 if (self->wv_ctrl_) { self->wv_ctrl_->Close(); self->wv_ctrl_->Release(); self->wv_ctrl_ = nullptr; }
@@ -669,7 +676,7 @@ public:
         int win_x = wa.left + std::max(0, (wa_w - win_w) / 2);
         int win_y = wa.top + std::max(0, (wa_h - win_h) / 2);
         hwnd_ = CreateWindowExW(
-            0, wc.lpszClassName, L"Windows Instant Replay v6.0.0",
+            0, wc.lpszClassName, L"Windows Instant Replay v7.0.0",
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             win_x, win_y, win_w, win_h,
             nullptr, nullptr, wc.hInstance, this);
@@ -683,7 +690,8 @@ public:
         DwmSetWindowAttribute(hwnd_, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
 
         // Dual Icon: System Tray Icon
-        tray_.create(hwnd_, L"Windows Instant Replay v6.0.0 — Ready");
+        WTSRegisterSessionNotification(hwnd_, NOTIFY_FOR_THIS_SESSION);
+        tray_.create(hwnd_, L"Windows Instant Replay v7.0.0 — Ready");
 
         // Register dashboard hotkey
         hotkeys_.set("dashboard", cfg_.value("dashboard_hotkey", std::string("alt+f9")), [this] {

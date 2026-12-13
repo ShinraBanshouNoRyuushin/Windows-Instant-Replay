@@ -24,6 +24,9 @@
 #include <vector>
 
 #include "audio_wasapi.hpp"
+#include "dxgi_capture.hpp"
+#include "libav_engine.hpp"
+#include "worker_supervisor.hpp"
 #include "ffmpeg.hpp"
 #include "json.hpp"
 #include "log.hpp"
@@ -302,6 +305,10 @@ inline nlohmann::json list_clips_json(const std::filesystem::path& clip_dir, con
 
 // 1:1 Programmatic Parity: Detect GPUs & FFmpeg Hardware Encoders
 inline nlohmann::json detect_gpus_and_encoders(const std::string& ffmpeg_bin) {
+#ifdef WIR_HAS_LIBAV
+    (void)ffmpeg_bin;
+    return libav_detect_gpus_and_encoders();
+#endif
     nlohmann::json res = {{"gpus", nlohmann::json::array()}, {"encoders", nlohmann::json::array()}};
 #ifdef _WIN32
     DISPLAY_DEVICEW dd{};
@@ -338,6 +345,29 @@ inline nlohmann::json detect_gpus_and_encoders(const std::string& ffmpeg_bin) {
 
 // 1:1 Programmatic Parity: Test capture now (3 s)
 inline nlohmann::json test_capture_now(const nlohmann::json& cfg, const std::string& ffmpeg_bin) {
+#ifdef WIR_HAS_LIBAV
+    (void)ffmpeg_bin;
+    auto t0 = std::chrono::steady_clock::now();
+    NativeScreenCapturer cap;
+    std::string mode = cfg.value("capture", std::string("ddagrab"));
+    int mon = cfg.value("monitor", 0);
+    bool ok = cap.init(mode, mon);
+    CapturedFrame fr;
+    if (ok) {
+        auto st = cap.grab_frame(fr, 100, false);
+        ok = (st == CaptureStatus::Ok || st == CaptureStatus::TimeoutNoChange);
+    }
+    double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::string bname = cap.backend_name();
+    int w = cap.width(), h = cap.height();
+    cap.shutdown();
+    return {
+        {"ok", ok}, {"capture", bname}, {"elapsed_s", elapsed}, {"exit_code", ok ? 0 : 1},
+        {"message", ok ? ("In-process " + bname + " capture verified (" + std::to_string(w) + "x" + std::to_string(h) + ") in " +
+                          std::to_string(elapsed).substr(0, 4) + " s")
+                       : "Screen capture unavailable (desktop may be locked)"}
+    };
+#endif
     if (ffmpeg_bin.empty()) return {{"ok", false}, {"error", "FFmpeg not found"}};
     std::string cap = cfg.value("capture", std::string("ddagrab"));
     int fps = cfg.value("fps", 60);
@@ -374,6 +404,21 @@ inline nlohmann::json test_capture_now(const nlohmann::json& cfg, const std::str
 
 // 1:1 Programmatic Parity: Test video + audio + segment codecs together
 inline nlohmann::json test_codecs_together(const nlohmann::json& cfg, const std::string& ffmpeg_bin) {
+#ifdef WIR_HAS_LIBAV
+    (void)ffmpeg_bin;
+    std::string venc = cfg.value("video_encoder", std::string("libx264"));
+    std::string aenc = cfg.value("audio_codec", std::string("aac"));
+    std::string rfmt = norm_container(cfg.value("ring_format", std::string("mpegts")));
+    bool lossless = (cfg.value("rate_control", std::string("vbr")) == "lossless");
+    auto res = libav_test_codecs_together(venc, aenc, rfmt, cfg.value("fps", 30),
+                                          cfg.value("audio_sample_rate", 48000),
+                                          cfg.value("audio_channels", 2), lossless);
+    return {
+        {"ok", res.value("ok", false)},
+        {"video", venc}, {"audio", aenc}, {"ring_format", rfmt},
+        {"message", res.value("summary", res.value("error", std::string("Codec test failed")))}
+    };
+#endif
     if (ffmpeg_bin.empty()) return {{"ok", false}, {"error", "FFmpeg not found"}};
     auto warns = command_warnings(cfg);
     bool is_ring = cfg.value("buffer_mode", std::string("ring")) == "ring";
@@ -410,6 +455,12 @@ inline nlohmann::json test_codecs_together(const nlohmann::json& cfg, const std:
 
 // 1:1 Programmatic Parity: Check for a newer FFmpeg
 inline nlohmann::json check_ffmpeg_update(const std::string& ffmpeg_bin, const std::string& channel) {
+#ifdef WIR_HAS_LIBAV
+    (void)ffmpeg_bin;
+    std::string ver = libav_version_string();
+    return {{"ok", true}, {"channel", channel}, {"installed", ver},
+            {"message", "Self-contained " + ver + " — zero external ffmpeg.exe required"}};
+#endif
     std::string cur_ver = "not installed";
     if (!ffmpeg_bin.empty()) {
         auto r = run_process_capture("\"" + ffmpeg_bin + "\" -version", 5000);
@@ -430,6 +481,9 @@ class ProcessWatcher {
     mutable std::mutex mu_;
     nlohmann::json cfg_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> session_locked_{false};
+    std::atomic<uint64_t> live_frames_{0};
+    std::thread capture_th_;
     std::thread th_;
     std::string active_match_;
     std::string active_profile_name_;
@@ -609,6 +663,18 @@ public:
     }
 
     bool is_running() const { return running_.load(); }
+    void set_session_locked(bool locked) {
+        bool prev = session_locked_.exchange(locked);
+        if (prev != locked) {
+            log_hub().log("INFO", "engine", locked
+                ? "Windows session locked (Win+L/UAC) -> pausing capture cleanly (0 retry storm, ring preserved)"
+                : "Windows session unlocked -> resuming capture seamlessly");
+            if (on_state && running_.load()) {
+                on_state(locked ? "paused_locked" : "recording",
+                         locked ? "Paused while desktop is locked" : "");
+            }
+        }
+    }
 
     nlohmann::json status_json() const {
         std::lock_guard<std::mutex> lk(mu_);
@@ -672,6 +738,201 @@ public:
                       ", format=" + rfmt + ", cap_mb=" + std::to_string(cap / (1024 * 1024)) +
                       ", window_s=" + std::to_string(static_cast<int>(win_s)) + ")");
 
+#ifdef WIR_HAS_LIBAV
+        // Acquire-Before-Allocate: verify capture opens before running (preserves ring on lock/transient errors)
+        std::string cap_mode = synthetic_testsrc ? "testsrc" : cfg_copy.value("capture", std::string("ddagrab"));
+        int mon_idx = cfg_copy.value("monitor", 0);
+        int target_fps = std::clamp(cfg_copy.value("fps", 60), 1, 240);
+        int synth_w = 640, synth_h = 360;
+        if (synthetic_testsrc) target_fps = std::min(target_fps, 30);
+
+        auto cap_ptr = std::make_shared<NativeScreenCapturer>();
+        if (!cap_ptr->init(cap_mode, mon_idx, synth_w, synth_h)) {
+            if (!synthetic_testsrc && !is_input_desktop_accessible()) {
+                session_locked_.store(true);
+                log_hub().log("INFO", "engine", "Desktop is locked at start; waiting quietly for unlock");
+            } else {
+                std::lock_guard<std::mutex> lk(mu_);
+                state_ = "error";
+                state_msg_ = "Failed to initialize native screen capturer";
+                if (on_state) on_state(state_, state_msg_);
+                return false;
+            }
+        }
+
+        auto libav_ptr = std::make_shared<LibavLiveSession>();
+        int cap_w = cap_ptr->width() > 0 ? cap_ptr->width() : 1280;
+        int cap_h = cap_ptr->height() > 0 ? cap_ptr->height() : 720;
+        std::string open_err;
+        if (!libav_ptr->open(cfg_copy, cap_w, cap_h, target_fps,
+                [this](const uint8_t* data, size_t n) {
+                    if (ring_ && running_.load()) ring_->feed(data, n);
+                }, open_err)) {
+            cap_ptr->shutdown();
+            std::lock_guard<std::mutex> lk(mu_);
+            state_ = "error";
+            state_msg_ = open_err;
+            log_hub().log("ERROR", "engine", "LibavLiveSession open failed: " + open_err);
+            if (on_state) on_state(state_, state_msg_);
+            return false;
+        }
+
+        running_.store(true);
+        live_frames_.store(0);
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            state_ = session_locked_.load() ? "paused_locked" : "recording";
+            state_msg_.clear();
+        }
+        if (on_state) on_state(session_locked_.load() ? "paused_locked" : "recording", "");
+
+        if (!synthetic_testsrc && cfg_copy.value("audio_source", std::string("wasapi")) == "wasapi") {
+            audio_.start(cfg_copy.value("audio_device", std::string("")),
+                         cfg_copy.value("audio_gain_db", 0.0),
+                         [this, libav_ptr](const int16_t* pcm, size_t n) {
+                             if (!running_.load() || session_locked_.load()) return;
+                             libav_ptr->push_pcm_s16(pcm, n);
+                         },
+                         cfg_copy.value("follow_default_audio", true));
+        }
+
+        capture_th_ = std::thread([this, cap_ptr, libav_ptr, cap_mode, mon_idx, target_fps, cfg_copy]() {
+            log_hub().log("INFO", "engine", "In-process libav* capture loop started (backend=" + cap_ptr->backend_name() +
+                          ", fps=" + std::to_string(target_fps) + ", zero external ffmpeg.exe)");
+            const auto frame_period = std::chrono::microseconds(1000000 / std::max(1, target_fps));
+            auto next_tick = std::chrono::steady_clock::now();
+            auto last_trace = next_tick;
+            auto last_info = next_tick;
+            int stats_interval = cfg_copy.value("stats_interval", 60);
+            int access_lost_attempts = 0;
+            CapturedFrame frame;
+            CapturedFrame last_good_frame;
+            FrameStallWatchdog stall_wd(4.0);
+
+            while (running_.load()) {
+                // Fix #1: Pause quietly while desktop is locked or on UAC secure desktop
+                if (cap_mode != "testsrc" && (session_locked_.load() || !is_input_desktop_accessible())) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    next_tick = std::chrono::steady_clock::now();
+                    stall_wd.reset();
+                    continue;
+                }
+
+                auto st = cap_ptr->grab_frame(frame, 16, false);
+                if (st == CaptureStatus::DesktopLocked) {
+                    session_locked_.store(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    continue;
+                }
+                if (st == CaptureStatus::AccessLost) {
+                    int backoff_s = clamped_backoff_seconds(access_lost_attempts++);
+                    log_hub().log("WARNING", "engine", "DXGI_ERROR_ACCESS_LOST: re-acquiring in " +
+                                  std::to_string(backoff_s) + "s (attempt " + std::to_string(access_lost_attempts) +
+                                  ", ring buffer preserved)");
+                    for (int i = 0; i < backoff_s * 10 && running_.load(); ++i) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                    if (!running_.load()) break;
+                    if (cap_ptr->reacquire_dxgi()) {
+                        access_lost_attempts = 0;
+                        log_hub().log("INFO", "engine", "DXGI duplication re-acquired cleanly with ring buffer intact");
+                    }
+                    next_tick = std::chrono::steady_clock::now();
+                    continue;
+                }
+                if (st == CaptureStatus::Ok && !frame.bgra.empty()) {
+                    access_lost_attempts = 0;
+                    last_good_frame = frame;
+                    libav_ptr->push_bgra_frame(frame.bgra.data(), frame.width, frame.height, frame.stride);
+                    live_frames_.fetch_add(1);
+                } else if (st == CaptureStatus::TimeoutNoChange && !last_good_frame.bgra.empty()) {
+                    // Static screen: re-submit last good frame to keep CFR smooth
+                    libav_ptr->push_bgra_frame(last_good_frame.bgra.data(), last_good_frame.width, last_good_frame.height, last_good_frame.stride);
+                    live_frames_.fetch_add(1);
+                }
+
+                // 4-second stuck-frame stall watchdog (Fix #6)
+                if (stall_wd.check(live_frames_.load(), running_.load(), session_locked_.load())) {
+                    log_hub().log("WARNING", "watchdog", "Capture stall detected (>4s without new frames); re-acquiring capturer");
+                    cap_ptr->reacquire_dxgi();
+                    stall_wd.reset();
+                }
+
+                // 0.5s TRACE progress telemetry (1:1 parity with pyir_core.py)
+                auto now = std::chrono::steady_clock::now();
+                if (std::chrono::duration<double>(now - last_trace).count() >= 0.5) {
+                    last_trace = now;
+                    auto ls = libav_ptr->stats();
+                    char br_buf[32], spd_buf[32], fps_buf[32];
+                    std::snprintf(br_buf, sizeof(br_buf), "%.1fkbits/s", ls.bitrate_kbps);
+                    std::snprintf(spd_buf, sizeof(spd_buf), "%.2fx", ls.speed);
+                    std::snprintf(fps_buf, sizeof(fps_buf), "%.1f", ls.fps);
+                    {
+                        std::lock_guard<std::mutex> lk(mu_);
+                        stats_["frame"] = ls.frames;
+                        stats_["fps"] = ls.fps;
+                        stats_["bitrate"] = std::string(br_buf);
+                        stats_["speed"] = std::string(spd_buf);
+                        stats_["drop"] = ls.drop;
+                        stats_["dup"] = ls.dup;
+                    }
+                    std::string msg = "progress: frame=" + std::to_string(ls.frames) + " fps=" + fps_buf +
+                                      " bitrate=" + br_buf + " speed=" + spd_buf +
+                                      " dup=" + std::to_string(ls.dup) + " drop=" + std::to_string(ls.drop);
+                    log_hub().log("TRACE", "engine", msg);
+                    if (stats_interval > 0 && std::chrono::duration<double>(now - last_info).count() >= static_cast<double>(stats_interval)) {
+                        last_info = now;
+                        log_hub().log("INFO", "engine", "stats: " + msg);
+                    }
+                }
+
+                next_tick += frame_period;
+                auto after = std::chrono::steady_clock::now();
+                if (next_tick > after) std::this_thread::sleep_until(next_tick);
+                else next_tick = after;
+            }
+            libav_ptr->close();
+            cap_ptr->shutdown();
+            log_hub().log("TRACE", "engine", "In-process libav* capture loop exited cleanly");
+        });
+
+        // Monitor thread (5s resource/audio/ring + QUNS fullscreen state TRACE telemetry)
+        monitor_th_ = std::thread([this] {
+            int prev_quns = -1;
+            while (running_.load()) {
+                for (int i = 0; i < 50 && running_.load(); ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                if (!running_.load()) break;
+                double rss = process_rss_mb(0);
+                uint64_t fram = free_ram_mb();
+                auto astats = audio_.stats();
+                double r_used = 0.0, r_cap = 0.0, r_span = 0.0;
+                {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    if (ring_) {
+                        r_used = static_cast<double>(ring_->used()) / (1024.0 * 1024.0);
+                        r_cap = static_cast<double>(ring_->capacity()) / (1024.0 * 1024.0);
+                        r_span = ring_->span();
+                    }
+                }
+                std::ostringstream oss;
+                oss << std::fixed << std::setprecision(1)
+                    << "resources: app_rss=" << rss << "MB engine=in-process-libav"
+                    << " free_ram=" << fram << "MB ring=" << r_used << "/" << r_cap
+                    << "MB (" << r_span << "s) audio frames written=" << astats.written
+                    << " padded=" << astats.padded << " dropped=" << astats.dropped
+                    << " rebinds=" << astats.rebinds;
+                log_hub().log("TRACE", "monitor", oss.str());
+                int quns = user_notification_state();
+                if (quns != prev_quns) {
+                    prev_quns = quns;
+                    log_hub().log("TRACE", "monitor", "fullscreen QUNS state=" + std::to_string(quns));
+                }
+            }
+        });
+        return true;
+#endif
         std::string cmd = build_record_command(cfg_copy, ffm, false, synthetic_testsrc);
         log_hub().log("INFO", "engine", "FFmpeg command: " + cmd);
 
@@ -891,6 +1152,7 @@ public:
         if (ff_stdout_rd_) { CloseHandle(ff_stdout_rd_); ff_stdout_rd_ = nullptr; }
         if (ff_stderr_rd_) { CloseHandle(ff_stderr_rd_); ff_stderr_rd_ = nullptr; }
 #endif
+        if (capture_th_.joinable()) capture_th_.join();
         if (reader_th_.joinable()) reader_th_.join();
         if (stderr_th_.joinable()) stderr_th_.join();
         if (monitor_th_.joinable()) monitor_th_.join();
@@ -949,6 +1211,23 @@ public:
         std::error_code ec;
         std::filesystem::create_directories(clip_dir, ec);
         auto out_path = clip_dir / fname;
+#ifdef WIR_HAS_LIBAV
+        std::vector<uint8_t> raw_snap;
+        raw_snap.reserve(static_cast<size_t>(snap.total_bytes + 4096));
+        ring_->stream_snapshot(snap, [&](const uint8_t* p, size_t n) {
+            raw_snap.insert(raw_snap.end(), p, p + n);
+            return true;
+        });
+        std::string remux_err;
+        std::string in_hint = norm_container(cfg_copy.value("ring_format", std::string("mpegts")));
+        log_hub().log("TRACE", "engine", "in-process libav* remux: " + std::to_string(raw_snap.size()) +
+                      " B (" + in_hint + ") -> " + out_path.string());
+        bool remux_ok = libav_remux_bytes_to_file(raw_snap, in_hint, out_path, remux_err);
+        if (!remux_ok || !std::filesystem::exists(out_path, ec)) {
+            log_hub().log("ERROR", "engine", "in-process save clip failed: " + remux_err);
+            return {{"ok", false}, {"error", remux_err.empty() ? "In-process remux failed" : remux_err}};
+        }
+#else
         auto tmp_in = resolve_segment_dir(cfg_copy) / ("snap_tmp." + norm_container(cfg_copy.value("ring_format", std::string("mpegts"))));
         std::filesystem::create_directories(tmp_in.parent_path(), ec);
 
@@ -969,6 +1248,7 @@ public:
             log_hub().log("ERROR", "engine", "save clip failed: " + r.stderr_str);
             return {{"ok", false}, {"error", r.stderr_str.empty() ? "FFmpeg save failed" : r.stderr_str}};
         }
+#endif
 
         auto meta = load_clip_meta();
         meta[fname] = {{"process", fi.process}, {"title", fi.title}, {"seconds", snap.seconds()}, {"saved", format_timestamp(now, true)}};

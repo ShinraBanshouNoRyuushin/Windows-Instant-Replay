@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(WindowsInstantReplay VERSION 6.0.0 LANGUAGES CXX)
+project(WindowsInstantReplay VERSION 7.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,6 +54,23 @@ else()
     message(STATUS "WebView2 SDK not found in third_party/webview2; building with fallback")
 endif()
 
+# Embedded In-Process FFmpeg libav* Shared SDK (zero external ffmpeg.exe / ffprobe.exe)
+set(FFMPEG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg")
+if(WIN32 AND EXISTS "${FFMPEG_ROOT}/include/libavcodec/avcodec.h")
+    message(STATUS "Found Embedded FFmpeg libav* SDK at ${FFMPEG_ROOT}")
+    target_include_directories(WindowsInstantReplay PRIVATE "${FFMPEG_ROOT}/include")
+    target_compile_definitions(WindowsInstantReplay PRIVATE WIR_HAS_LIBAV=1)
+    target_link_libraries(WindowsInstantReplay PRIVATE
+        "${FFMPEG_ROOT}/lib/avcodec.lib"
+        "${FFMPEG_ROOT}/lib/avformat.lib"
+        "${FFMPEG_ROOT}/lib/avutil.lib"
+        "${FFMPEG_ROOT}/lib/swscale.lib"
+        "${FFMPEG_ROOT}/lib/swresample.lib"
+    )
+else()
+    message(STATUS "Embedded FFmpeg libav* SDK not found in third_party/ffmpeg")
+endif()
+
 if(MSVC)
     target_compile_options(WindowsInstantReplay PRIVATE /W3 /EHsc /utf-8 /bigobj /O2)
     target_link_options(WindowsInstantReplay PRIVATE /SUBSYSTEM:WINDOWS /MANIFEST:NO)
@@ -86,5 +103,8 @@ if(WIN32)
         shlwapi
         uuid
         version
+        d3d11
+        dxgi
+        wtsapi32
     )
 endif()
