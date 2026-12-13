@@ -329,7 +329,7 @@ static int run_windows_self_test() {
         // Gate 8d: EXACT USER CRASH REGRESSION — h264 + s302m (mpegts) -> .mp4 in-process audio transcode!
 #ifdef WIR_HAS_LIBAV
         {
-            nlohmann::json s302_cfg = default_config();
+            nlohmann::json s302_cfg = cfg;
             s302_cfg["video_encoder"] = "libx264";
             s302_cfg["audio_codec"] = "s302m";
             s302_cfg["ring_format"] = "mpegts";
@@ -351,10 +351,10 @@ static int run_windows_self_test() {
                 serr, true);
             if (opened) {
                 std::vector<uint8_t> bgra(320 * 180 * 4, 0x40);
-                std::vector<float> pcm(1600 * 2, 0.05f);
+                std::vector<int16_t> pcm(1600 * 2, 1200);
                 for (int f = 0; f < 45; ++f) {
-                    sess.push_bgra_frame(bgra.data(), 320 * 4, 320, 180);
-                    sess.push_audio_f32(pcm.data(), 1600);
+                    sess.push_bgra_frame(bgra.data(), 320, 180, 320 * 4);
+                    sess.push_pcm_s16(pcm.data(), pcm.size());
                 }
                 sess.close();
             }

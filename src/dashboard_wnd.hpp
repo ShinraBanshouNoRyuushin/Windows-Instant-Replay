@@ -404,10 +404,12 @@ class NativeDashboardWindow {
 
                 // Cyberpunk corner accent ticks
                 Gdiplus::Pen apen(c_accent, 2.5f);
-                g.DrawLine(&apen, video_rc_.left - 2, video_rc_.top - 2, video_rc_.left + 22, video_rc_.top - 2);
-                g.DrawLine(&apen, video_rc_.left - 2, video_rc_.top - 2, video_rc_.left - 2, video_rc_.top + 22);
-                g.DrawLine(&apen, video_rc_.right + 2, video_rc_.bottom + 2, video_rc_.right - 22, video_rc_.bottom + 2);
-                g.DrawLine(&apen, video_rc_.right + 2, video_rc_.bottom + 2, video_rc_.right + 2, video_rc_.bottom - 22);
+                INT vl = static_cast<INT>(video_rc_.left), vt = static_cast<INT>(video_rc_.top);
+                INT vr = static_cast<INT>(video_rc_.right), vb = static_cast<INT>(video_rc_.bottom);
+                g.DrawLine(&apen, vl - 2, vt - 2, vl + 22, vt - 2);
+                g.DrawLine(&apen, vl - 2, vt - 2, vl - 2, vt + 22);
+                g.DrawLine(&apen, vr + 2, vb + 2, vr - 22, vb + 2);
+                g.DrawLine(&apen, vr + 2, vb + 2, vr + 2, vb - 22);
 
                 if (!has_frame_) {
                     Gdiplus::StringFormat sf_c;
