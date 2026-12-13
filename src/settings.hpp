@@ -1,7 +1,7 @@
 #pragma once
 /**
- * Settings schema, validation, coercion, profiles, and pyir_config.json v4 persistence.
- * 100% 1:1 parity with all 140 settings from pyir_settings.py.
+ * Settings schema, validation, coercion, profiles, and wir_config.json v4 persistence.
+ * 100% 1:1 parity with all 140 settings from legacy settings.
  */
 
 #include <algorithm>
@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "json.hpp"
+#include "log.hpp"
 #include "paths.hpp"
 #include "settings_data.hpp"
 
@@ -197,6 +198,7 @@ struct LoadedConfig {
 };
 
 inline LoadedConfig load_config(const std::filesystem::path& path) {
+    log_hub().log("TRACE", "io", "load_config() reading: " + path.string());
     LoadedConfig res;
     res.cfg = default_settings();
     std::error_code ec;
@@ -218,6 +220,7 @@ inline LoadedConfig load_config(const std::filesystem::path& path) {
 }
 
 inline bool save_config(const nlohmann::json& cfg, const std::filesystem::path& path) {
+    log_hub().log("TRACE", "io", "save_config() writing: " + path.string());
     std::time_t now = std::time(nullptr);
     std::tm lt{};
 #ifdef _WIN32

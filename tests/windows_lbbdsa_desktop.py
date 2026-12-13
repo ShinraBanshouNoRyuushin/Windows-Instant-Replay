@@ -6,7 +6,7 @@ Runs on windows-latest strictly against the UNPACKED shipping release binary:
   2. Programmatic --self-test (all 6 Gate groups including live verbose TRACE logging)
   3. Real GUI Launch + Stress-Scroll Artifact Audit (Media Metrics + System Settings)
   4. Slide-out ? Help Reference Drawer (50 entries)
-  5. Live TRACE Logging Switch + Logs and Console Verification (on-screen + disk pyir.log)
+  5. Live TRACE Logging Switch + Logs and Console Verification (on-screen + disk logs/wcpp23_log_*.log)
   6. Focus-Safe ClipToast & Recording On/Off TogglePopup Overlays
   7. Native Dashboard Universal FFmpeg Video Player live playback frame progression
   8. Zero listening TCP sockets (0 HTTP ports) & Zero lingering processes
@@ -32,7 +32,8 @@ WM_WIR_SCROLL_TEST = 0x8000 + 51
 WM_WIR_TOGGLE_HELP = 0x8000 + 52
 WM_WIR_OPEN_DASH   = 0x8000 + 53
 WM_WIR_PREV_TOAST  = 0x8000 + 54
-WM_WIR_SET_TRACE   = 0x8000 + 55
+WM_WIR_SET_TRACE       = 0x8000 + 55
+WM_WIR_OPEN_FIELD_HELP = 0x8000 + 57
 
 
 def check_pe_subsystem(exe_path: str) -> int:
@@ -165,6 +166,13 @@ def main():
         user32.PostMessageW(hwnd, WM_WIR_TOGGLE_HELP, 0, 0)
         time.sleep(0.4)
 
+        # Shot 5b: Contextual ? Help Popover on individual setting
+        user32.PostMessageW(hwnd, WM_WIR_SWITCH_TAB, 0, 0)
+        time.sleep(0.5)
+        user32.PostMessageW(hwnd, WM_WIR_OPEN_FIELD_HELP, 0, 0)
+        time.sleep(0.7)
+        capture_screen(os.path.join(out_dir, "05b_field_help_popover.png"))
+
         # Shot 6: Switch to TRACE logging live + open Logs and Console
         user32.PostMessageW(hwnd, WM_WIR_SET_TRACE, 0, 0)
         time.sleep(0.6)
@@ -205,23 +213,24 @@ def main():
             user32.PostMessageW(dash, 0x0010, 0, 0)  # WM_CLOSE
             time.sleep(0.5)
 
-        # Verify pyir.log on disk has TRACE lines!
-        log_candidates = glob.glob(os.path.join(os.path.dirname(exe_path), "**", "pyir.log"), recursive=True)
-        local_app = os.environ.get("LOCALAPPDATA", "")
-        if local_app:
-            log_candidates += glob.glob(os.path.join(local_app, "*Instant*", "**", "pyir.log"), recursive=True)
+        # Verify discrete logs/wcpp23_log_DD-MM-YYYY_HH-MM-SS-MS.log on disk has TRACE lines and ZERO legacy pyir.log!
+        logs_dir = os.path.join(os.path.dirname(exe_path), "logs")
+        legacy_hits = glob.glob(os.path.join(os.path.dirname(exe_path), "**", "*pyir*"), recursive=True)
+        assert len(legacy_hits) == 0, f"Legacy pyir files must NOT exist: {legacy_hits}"
+        log_candidates = glob.glob(os.path.join(logs_dir, "wcpp23_log_*.log"))
+        assert len(log_candidates) >= 1, f"Expected logs/wcpp23_log_*.log in {logs_dir}!"
+        pat = re.compile(r"^wcpp23_log_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}-\d{2}-\d{3}\.log$")
         trace_count = 0
         for lp in log_candidates:
-            try:
-                txt = open(lp, "r", encoding="utf-8", errors="ignore").read()
-                tc = len(re.findall(r"\|\s*TRACE\s*\|", txt))
-                if tc > trace_count:
-                    trace_count = tc
-                    shutil.copyfile(lp, os.path.join(out_dir, "pyir_after_fix.log"))
-            except Exception:
-                pass
-        print(f"[LBBDSA] Verified disk pyir.log TRACE line count: {trace_count}")
-        assert trace_count >= 1, "Expected live TRACE lines in disk pyir.log after switching to TRACE!"
+            bn = os.path.basename(lp)
+            assert pat.match(bn), f"Log filename does not match wcpp23_log_DD-MM-YYYY_HH-MM-SS-MS.log: {bn}"
+            txt = open(lp, "r", encoding="utf-8", errors="ignore").read()
+            tc = len(re.findall(r"\|\s*TRACE\s*\|", txt))
+            if tc > trace_count:
+                trace_count = tc
+                shutil.copyfile(lp, os.path.join(out_dir, "wcpp23_after_fix.log"))
+        print(f"[LBBDSA] Verified discrete logs/wcpp23_log_*.log count={len(log_candidates)} TRACE lines={trace_count}")
+        assert trace_count >= 1, "Expected live TRACE lines in logs/wcpp23_log_*.log!"
 
     finally:
         if app.poll() is None:

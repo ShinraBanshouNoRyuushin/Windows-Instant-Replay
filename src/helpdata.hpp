@@ -1,5 +1,5 @@
 #pragma once
-// Auto-generated 1:1 from pyir_helpdata.py (all 50 video/audio/segment/ring/capture notes)
+// Auto-generated 1:1 from legacy helpdata (all 50 video/audio/segment/ring/capture notes)
 #include <string_view>
 #include "json.hpp"
 

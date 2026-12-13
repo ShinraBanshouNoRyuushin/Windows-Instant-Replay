@@ -4,7 +4,7 @@
  * Capture Self-Test, Codec Compatibility Test, GPU Detection, FFmpeg Update Check,
  * ProcessWatcher (Auto-Record & Per-Process Profiles), Monitor & Audio-Watch Threads.
  *
- * 1:1 Programmatic & Verbose TRACE Logging Parity with pyir_core.py (v6.0.0-cpp23).
+ * 1:1 Programmatic & Verbose TRACE Logging Parity with legacy core (v6.0.0-cpp23).
  */
 
 #include <algorithm>
@@ -862,7 +862,7 @@ public:
                     stall_wd.reset();
                 }
 
-                // 0.5s TRACE progress telemetry (1:1 parity with pyir_core.py)
+                // 0.5s TRACE progress telemetry (1:1 parity with legacy core)
                 auto now = std::chrono::steady_clock::now();
                 if (std::chrono::duration<double>(now - last_trace).count() >= 0.5) {
                     last_trace = now;
@@ -1017,7 +1017,7 @@ public:
             log_hub().log("TRACE", "ring", "ring reader finished (total_bytes=" + std::to_string(total_read) + ")");
         });
 
-        // FFmpeg stderr + 0.5s -progress pipe:2 TRACE emitter (1:1 parity with pyir_core.py)
+        // FFmpeg stderr + 0.5s -progress pipe:2 TRACE emitter (1:1 parity with legacy core)
         int stats_interval = cfg_copy.value("stats_interval", 60);
         stderr_th_ = std::thread([this, stats_interval] {
             char buf[2048];
@@ -1059,7 +1059,7 @@ public:
                         std::lock_guard<std::mutex> lk(mu_);
                         try { stats_["drop"] = std::stoi(p_drop); } catch (...) {}
                     } else if (line.rfind("progress=", 0) == 0) {
-                        // 1:1 with pyir_core.py: emit TRACE line on every 0.5s progress block!
+                        // 1:1 with legacy core: emit TRACE line on every 0.5s progress block!
                         std::string msg = "progress: frame=" + p_frame + " fps=" + p_fps +
                                           " bitrate=" + p_br + " speed=" + p_spd +
                                           " dup=" + p_dup + " drop=" + p_drop;
@@ -1116,7 +1116,7 @@ public:
             }
         });
 
-        // Audio-watch thread (default output probe TRACE matching pyir_core.py)
+        // Audio-watch thread (default output probe TRACE matching legacy core)
         int a_int = std::clamp(cfg_copy.value("audio_follow_interval", 5), 2, 300);
         if (!synthetic_testsrc && cfg_copy.value("follow_default_audio", true)) {
             audio_watch_th_ = std::thread([this, a_int] {
@@ -1226,7 +1226,8 @@ public:
         std::string in_hint = norm_container(cfg_copy.value("ring_format", std::string("mpegts")));
         log_hub().log("TRACE", "engine", "in-process libav* remux: " + std::to_string(raw_snap.size()) +
                       " B (" + in_hint + ") -> " + out_path.string());
-        bool remux_ok = libav_remux_bytes_to_file(raw_snap, in_hint, out_path, remux_err);
+        bool force_aac = (cfg_copy.value("clip_audio", std::string("keep")) == "aac");
+        bool remux_ok = libav_remux_bytes_to_file(raw_snap, in_hint, out_path, remux_err, force_aac);
         if (!remux_ok || !std::filesystem::exists(out_path, ec)) {
             log_hub().log("ERROR", "engine", "in-process save clip failed: " + remux_err);
             return {{"ok", false}, {"error", remux_err.empty() ? "In-process remux failed" : remux_err}};

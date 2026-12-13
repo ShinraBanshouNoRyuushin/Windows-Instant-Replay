@@ -1,6 +1,6 @@
 #pragma once
 /**
- * Native Windows platform helpers (1:1 port of pyir_win.py).
+ * Native Windows platform helpers (1:1 port of legacy win32).
  *  - foreground_info(): focused PID, process name, window title, HWND, rect, fullscreen flag
  *  - user_notification_state(): SHQueryUserNotificationState (QUNS_RUNNING_D3D_FULL_SCREEN = 3)
  *  - FocusTracker: background thread tracking last non-self foreground window

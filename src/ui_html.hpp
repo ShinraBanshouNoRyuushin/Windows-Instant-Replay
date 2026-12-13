@@ -1,11 +1,11 @@
 #pragma once
 /**
- * Glossy Cyberpunk 2077 2.5D HUD Frontend for Windows Instant Replay v7.0.0-cpp23.
+ * Glossy Cyberpunk 2077 2.5D HUD Frontend for Windows Instant Replay v8.0.0-cpp23.
  *
  * Served purely in-memory via OS-Native Microsoft Edge WebView2 WebResourceRequested
  * (https://wir.local/index.html) with ZERO listening TCP sockets and native PostWebMessageAsJson IPC.
  *
- * 100% 1:1 Graphical & Functional Parity with Python Instant Replay (pyir_gui.py + pyir_widgets.py).
+ * 100% 1:1 Graphical & Functional Parity with Python Instant Replay (original desktop design).
  */
 #include <string_view>
 
@@ -16,7 +16,7 @@ inline constexpr std::string_view EMBEDDED_UI_HTML = R"WIR_HTML(<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Windows Instant Replay v7.0.0</title>
+<title>Windows Instant Replay v8.0.0</title>
 <style>
 :root {
   --bg-void: #0a0b10;
@@ -267,9 +267,65 @@ body.chroma .brand-title {
   display: flex; align-items: center; gap: 5px;
 }
 .help-dot {
-  display: inline-grid; place-items: center; width: 15px; height: 15px;
-  border-radius: 50%; font-size: 10px; font-weight: 800;
-  background: rgba(0, 240, 255, 0.14); color: var(--cyan); cursor: help; flex-shrink: 0;
+  display: inline-grid; place-items: center; width: 17px; height: 17px;
+  border-radius: 50%; font-size: 10.5px; font-weight: 800;
+  background: rgba(0, 240, 255, 0.16); color: var(--cyan);
+  border: 1px solid rgba(0, 240, 255, 0.45);
+  cursor: pointer; flex-shrink: 0; transition: all 0.15s ease;
+}
+.help-dot:hover, .help-dot.active {
+  background: var(--accent); color: #090a0f; border-color: var(--accent);
+  box-shadow: 0 0 10px rgba(252, 238, 10, 0.55); transform: scale(1.08);
+}
+
+/* Floating Contextual ? Help Popover (1:1 with original clickable ? help card) */
+.help-popover {
+  display: none; position: fixed; z-index: 250; width: 340px; max-width: 90vw;
+  padding: 13px 15px; border-radius: 8px;
+  background: linear-gradient(160deg, rgba(20, 25, 42, 0.99), rgba(10, 12, 20, 0.99));
+  border: 1px solid var(--accent);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.85), 0 0 22px rgba(252, 238, 10, 0.22);
+}
+.help-popover.open { display: block; }
+.help-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.help-pop-title { font-size: 13px; font-weight: 800; color: var(--accent); }
+.help-pop-key { font-family: "Cascadia Code", Consolas, monospace; font-size: 10.5px; color: var(--cyan); background: rgba(0,240,255,0.12); padding: 1px 6px; border-radius: 4px; }
+.help-pop-body { font-size: 12.2px; line-height: 1.48; color: #e1e9f8; margin-bottom: 8px; }
+.help-pop-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 10.8px; color: var(--text-dim); font-family: "Cascadia Code", Consolas, monospace; }
+.help-pop-meta span { padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.06); }
+.help-pop-restart { color: #ff8aa4 !important; background: rgba(255, 0, 60, 0.14) !important; }
+
+/* Custom Cyberpunk EditableParamCombo & CodecCombo (replaces bare WebView boxes!) */
+.combo-wrap { position: relative; display: flex; align-items: stretch; flex: 1; min-width: 0; }
+.combo-wrap input { border-radius: 5px 0 0 5px; border-right: none; }
+.combo-arrow {
+  width: 28px; flex-shrink: 0; display: grid; place-items: center; cursor: pointer;
+  background: linear-gradient(180deg, rgba(28, 34, 54, 0.96), rgba(14, 18, 30, 0.96));
+  border: 1px solid rgba(0, 240, 255, 0.34); border-radius: 0 5px 5px 0;
+  color: var(--cyan); font-size: 11px; font-weight: 900; transition: all 0.14s;
+}
+.combo-arrow:hover { background: rgba(0, 240, 255, 0.18); color: var(--accent); border-color: var(--cyan); }
+.combo-popup {
+  display: none; position: fixed; z-index: 220; max-height: 220px; overflow-y: auto;
+  background: #101422; border: 1px solid var(--cyan); border-radius: 6px;
+  box-shadow: 0 12px 32px rgba(0,0,0,0.85), 0 0 16px rgba(0,240,255,0.2);
+  padding: 4px;
+}
+.combo-popup.open { display: block; }
+.combo-opt {
+  padding: 6px 9px; font-size: 12px; border-radius: 4px; cursor: pointer;
+  color: #dbe5f5; display: flex; align-items: center; justify-content: space-between;
+}
+.combo-opt:hover { background: rgba(0, 240, 255, 0.16); color: #fff; }
+.combo-opt.selected { background: rgba(252, 238, 10, 0.18); color: var(--accent); font-weight: 700; }
+
+/* Custom Cyberpunk styled <select> */
+select {
+  appearance: none; -webkit-appearance: none; cursor: pointer; padding-right: 28px !important;
+  background-image: linear-gradient(45deg, transparent 50%, #00f0ff 50%), linear-gradient(135deg, #00f0ff 50%, transparent 50%);
+  background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
 }
 
 input[type="text"], input[type="number"], select, textarea {
@@ -443,7 +499,7 @@ select option { background: #10131e; color: #f2f5fa; }
       <div class="brand-meta">
         <div class="brand-row">
           <span class="brand-title">Windows Instant Replay</span>
-          <span class="ver-pill">v7.0.0 C++23 • LIBAV*</span>
+          <span class="ver-pill">v8.0.0 C++23 • LIBAV*</span>
           <span id="statePill" class="state-pill"><span class="dot"></span><span id="stateText">STOPPED</span></span>
           <span id="profilePill" class="ver-pill" style="display:none;color:#fcee0a;border-color:#fcee0a;"></span>
         </div>
@@ -526,7 +582,7 @@ select option { background: #10131e; color: #f2f5fa; }
       <div id="logConsole" class="log-console"></div>
       <div class="log-status-bar">
         <span id="logLevelCounts">TRACE: 0 | INFO: 0 | WARNING: 0 | ERROR: 0</span>
-        <span id="logFileMeta">pyir.log</span>
+        <span id="logFileMeta">logs/wcpp23_log_*.log</span>
       </div>
     </section>
   </div>
@@ -543,6 +599,17 @@ select option { background: #10131e; color: #f2f5fa; }
     <div class="help-cats" id="helpCats"></div>
     <div class="help-list" id="helpList"></div>
   </aside>
+
+  <!-- CONTEXTUAL ? HELP POPOVER -->
+  <div id="helpPopover" class="help-popover" role="dialog" aria-label="Setting help">
+    <div class="help-pop-head">
+      <span id="helpPopTitle" class="help-pop-title"></span>
+      <button class="btn btn-sm btn-ghost" style="padding:2px 7px" onclick="closeFieldHelp()">✕</button>
+    </div>
+    <div id="helpPopBody" class="help-pop-body"></div>
+    <div id="helpPopMeta" class="help-pop-meta"></div>
+    <div id="helpPopActions" style="margin-top:9px;display:none;justify-content:flex-end;"></div>
+  </div>
 
   <!-- ARCHIVE MODE MODAL [A] -->
   <div id="archiveModal" class="modal-backdrop" onclick="if(event.target===this)closeArchiveModal()">
@@ -649,11 +716,117 @@ const SYSTEM_GROUPS = [
 const HOTKEY_KEYS = new Set(['hotkey', 'toggle_hotkey', 'dashboard_hotkey']);
 const PATH_KEYS = new Set(['ffmpeg_dir', 'work_dir', 'segment_dir', 'clip_dir']);
 const COLOR_KEYS = new Set(['gui_accent_color', 'tray_icon_color', 'dashboard_bg_color', 'dashboard_accent_color', 'notifier_accent']);
-const CODEC_PRESETS = {
-  video_encoder: ['h264_nvenc','hevc_nvenc','av1_nvenc','h264_amf','hevc_amf','av1_amf','h264_qsv','hevc_qsv','av1_qsv','libx264','libx265','libsvtav1'],
-  audio_codec: ['aac','libopus','flac','alac','pcm_s16le','pcm_s24le','s302m','ac3','eac3','libmp3lame'],
-  segment_format: ['mpegts','matroska','mp4','nut','mov','flv','avi']
+const CODEC_COMBO_CAT = {
+  video_encoder: 'video',
+  audio_codec: 'audio',
+  segment_format: 'segment',
+  ring_format: 'ring'
 };
+const CODEC_PRESETS = {
+  video_encoder: ['h264_nvenc','hevc_nvenc','av1_nvenc','h264_amf','hevc_amf','av1_amf','h264_qsv','hevc_qsv','av1_qsv','libx264','libx265','libsvtav1','libvpx-vp9','ffv1','utvideo','huffyuv'],
+  audio_codec: ['aac','libopus','flac','alac','pcm_s16le','pcm_s24le','s302m','ac3','eac3','libmp3lame'],
+  segment_format: ['mpegts','matroska','mp4','nut','mov','flv','avi'],
+  ring_format: ['mpegts','matroska','nut','mp4']
+};
+let activeHelpKey = null;
+let activeComboEl = null;
+
+function logUi(msg) {
+  sendAction('ui_log', { message: msg });
+}
+
+function closeComboPopup() {
+  document.querySelectorAll('.combo-popup.open').forEach(p => p.remove());
+  activeComboEl = null;
+}
+
+function openComboPopup(anchorWrap, items, currentVal, onPick) {
+  closeComboPopup();
+  const rect = anchorWrap.getBoundingClientRect();
+  const pop = document.createElement('div');
+  pop.className = 'combo-popup open';
+  pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 12)) + 'px';
+  pop.style.width = Math.max(160, rect.width) + 'px';
+  const spaceBelow = window.innerHeight - rect.bottom - 12;
+  if (spaceBelow < 180 && rect.top > 200) {
+    pop.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
+  } else {
+    pop.style.top = (rect.bottom + 4) + 'px';
+  }
+  items.forEach(item => {
+    const opt = document.createElement('div');
+    const sVal = String(item);
+    opt.className = 'combo-opt' + (sVal === String(currentVal) ? ' selected' : '');
+    opt.textContent = sVal === '' ? '(default / auto)' : sVal;
+    opt.onmousedown = (e) => {
+      e.preventDefault();
+      onPick(item);
+      closeComboPopup();
+    };
+    pop.appendChild(opt);
+  });
+  document.body.appendChild(pop);
+  activeComboEl = anchorWrap;
+}
+
+function closeFieldHelp() {
+  const pop = document.getElementById('helpPopover');
+  if (pop) pop.classList.remove('open');
+  document.querySelectorAll('.help-dot.active').forEach(d => d.classList.remove('active'));
+  activeHelpKey = null;
+}
+
+function toggleFieldHelp(key, ev) {
+  if (ev) ev.stopPropagation();
+  const pop = document.getElementById('helpPopover');
+  if (activeHelpKey === key && pop.classList.contains('open')) {
+    closeFieldHelp();
+    return;
+  }
+  closeFieldHelp();
+  const meta = state.schemaMap[key] || { key, label: key, type: 'str', help: 'No description available.' };
+  activeHelpKey = key;
+  const dot = ev && ev.currentTarget ? ev.currentTarget : document.querySelector(`.form-row[data-key="${key}"] .help-dot`);
+  if (dot) dot.classList.add('active');
+
+  document.getElementById('helpPopTitle').textContent = meta.label || key;
+  document.getElementById('helpPopBody').textContent = meta.help || 'No description available.';
+  const metaBits = [
+    `<span class="help-pop-key">${esc(key)}</span>`,
+    `<span>type: ${esc(meta.type || 'str')}</span>`,
+    `<span>default: ${esc(meta.default === '' ? '(auto)' : String(meta.default))}</span>`
+  ];
+  if (meta.min !== null && meta.min !== undefined) metaBits.push(`<span>min: ${esc(meta.min)}</span>`);
+  if (meta.max !== null && meta.max !== undefined) metaBits.push(`<span>max: ${esc(meta.max)}</span>`);
+  if (state.restartKeys && state.restartKeys.has(key)) {
+    metaBits.push(`<span class="help-pop-restart">⟳ restarts recording</span>`);
+  }
+  document.getElementById('helpPopMeta').innerHTML = metaBits.join('');
+
+  const act = document.getElementById('helpPopActions');
+  const cat = CODEC_COMBO_CAT[key] || (key === 'capture' ? 'capture' : null);
+  if (cat) {
+    act.style.display = 'flex';
+    act.innerHTML = `<button class="btn btn-sm btn-accent" onclick="closeFieldHelp();toggleHelp(true,'${cat}')">Open ${cat.toUpperCase()} Reference Drawer →</button>`;
+  } else {
+    act.style.display = 'none';
+    act.innerHTML = '';
+  }
+
+  pop.classList.add('open');
+  const pr = pop.getBoundingClientRect();
+  let x = 80, y = 90;
+  if (dot) {
+    const dr = dot.getBoundingClientRect();
+    x = dr.right + 10;
+    y = dr.top - 10;
+    if (x + pr.width > window.innerWidth - 14) x = Math.max(14, dr.left - pr.width - 10);
+    if (y + pr.height > window.innerHeight - 60) y = Math.max(66, window.innerHeight - pr.height - 60);
+  }
+  pop.style.left = x + 'px';
+  pop.style.top = y + 'px';
+  logUi(`opened ? help popover for setting '${key}'`);
+}
 
 function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -695,15 +868,31 @@ function buildFieldRow(key) {
 
   const lbl = document.createElement('label');
   lbl.className = 'form-label';
-  lbl.innerHTML = `${esc(meta.label || key)} <span class="help-dot" title="${esc(meta.help || '')}">?</span>`;
+  const lblText = document.createElement('span');
+  lblText.textContent = meta.label || key;
+  const dot = document.createElement('button');
+  dot.type = 'button';
+  dot.className = 'help-dot';
+  dot.textContent = '?';
+  dot.title = 'Click for detailed help on ' + (meta.label || key);
+  dot.onclick = (e) => toggleFieldHelp(key, e);
+  lbl.appendChild(lblText);
+  lbl.appendChild(dot);
   row.appendChild(lbl);
 
   const ctrl = document.createElement('div');
+  const codecCat = CODEC_COMBO_CAT[key] || null;
+  const presets = CODEC_PRESETS[key] || meta.presets || (key === 'audio_device' ? ['', ...state.audioDevices] : null);
+
   if (meta.type === 'bool') {
     ctrl.innerHTML = `<label class="toggle-wrap"><input type="checkbox" class="toggle-switch" ${val ? 'checked' : ''}><span class="toggle-text">${val ? 'Enabled' : 'Disabled'}</span></label>`;
     const inp = ctrl.querySelector('input');
     const txt = ctrl.querySelector('.toggle-text');
-    inp.onchange = () => { txt.textContent = inp.checked ? 'Enabled' : 'Disabled'; setVal(key, inp.checked); };
+    inp.onchange = () => {
+      txt.textContent = inp.checked ? 'Enabled' : 'Disabled';
+      setVal(key, inp.checked);
+      logUi(`toggled ${key}=${inp.checked}`);
+    };
   } else if (COLOR_KEYS.has(key)) {
     const hex = typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val) ? val : '#fcee0a';
     ctrl.innerHTML = `<div class="input-group"><input type="color" class="color-swatch" value="${hex}"><input type="text" value="${esc(hex)}" maxlength="7"></div>`;
@@ -712,7 +901,7 @@ function buildFieldRow(key) {
     sw.oninput = () => { tx.value = sw.value; setVal(key, sw.value); };
     tx.oninput = () => { if (/^#[0-9a-fA-F]{6}$/.test(tx.value)) { sw.value = tx.value; setVal(key, tx.value); } };
   } else if (HOTKEY_KEYS.has(key)) {
-    ctrl.innerHTML = `<div class="input-group"><input type="text" class="hk-input" value="${esc(val)}" readonly><button class="btn btn-sm btn-ghost">Record</button></div>`;
+    ctrl.innerHTML = `<div class="input-group"><input type="text" class="hk-input" value="${esc(val)}" readonly><button type="button" class="btn btn-sm btn-ghost">Record</button></div>`;
     const inp = ctrl.querySelector('input');
     const btn = ctrl.querySelector('button');
     let listening = false;
@@ -734,15 +923,72 @@ function buildFieldRow(key) {
       const combo = parts.join('+');
       inp.value = combo;
       setVal(key, combo);
+      logUi(`recorded hotkey ${key}=${combo}`);
       listening = false;
       inp.classList.remove('recording');
       btn.textContent = 'Record';
     };
   } else if (PATH_KEYS.has(key)) {
-    ctrl.innerHTML = `<div class="input-group"><input type="text" value="${esc(val)}" placeholder="Automatic default"><button class="btn btn-sm btn-ghost">Browse…</button></div>`;
+    ctrl.innerHTML = `<div class="input-group"><input type="text" value="${esc(val)}" placeholder="Automatic default"><button type="button" class="btn btn-sm btn-ghost">Browse…</button></div>`;
     const inp = ctrl.querySelector('input');
     inp.onchange = () => setVal(key, inp.value);
     ctrl.querySelector('button').onclick = () => sendAction('pick_folder', { key, current: inp.value });
+  } else if (codecCat || (presets && presets.length > 0 && (!meta.choices || meta.choices.length === 0))) {
+    // True Cyberpunk EditableParamCombo / CodecCombo (simultaneous text edit + visible dropdown menu!)
+    const grp = document.createElement('div');
+    grp.className = 'input-group';
+    const wrap = document.createElement('div');
+    wrap.className = 'combo-wrap';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.value = val !== undefined && val !== null ? String(val) : '';
+    const arrow = document.createElement('button');
+    arrow.type = 'button';
+    arrow.className = 'combo-arrow';
+    arrow.textContent = '▾';
+    arrow.title = 'Show presets dropdown';
+
+    const commit = (raw) => {
+      let v = raw;
+      if (meta.type === 'int') { const n = parseInt(v, 10); if (!isNaN(n)) v = n; }
+      else if (meta.type === 'float') { const n = parseFloat(v); if (!isNaN(n)) v = n; }
+      setVal(key, v);
+      logUi(`changed ${key}=${v}`);
+    };
+    inp.onchange = () => commit(inp.value);
+    const listItems = presets && presets.length ? presets : (meta.choices || []);
+    arrow.onclick = (e) => {
+      e.stopPropagation();
+      if (activeComboEl === wrap) { closeComboPopup(); return; }
+      openComboPopup(wrap, listItems, inp.value, (picked) => {
+        inp.value = String(picked);
+        commit(picked);
+      });
+    };
+    wrap.appendChild(inp);
+    wrap.appendChild(arrow);
+    grp.appendChild(wrap);
+
+    if (codecCat) {
+      const btnTest = document.createElement('button');
+      btnTest.type = 'button';
+      btnTest.className = 'btn btn-sm';
+      btnTest.textContent = 'Test';
+      btnTest.title = `Test ${codecCat} codec/container in-process`;
+      btnTest.onclick = () => {
+        setStatus(`Testing ${codecCat} (${inp.value}) in-process…`);
+        sendAction('test_codecs', { cfg: state.cfg });
+      };
+      const btnHelp = document.createElement('button');
+      btnHelp.type = 'button';
+      btnHelp.className = 'btn btn-sm btn-ghost';
+      btnHelp.textContent = '?';
+      btnHelp.title = `Open ${codecCat} reference drawer`;
+      btnHelp.onclick = () => toggleHelp(true, codecCat);
+      grp.appendChild(btnTest);
+      grp.appendChild(btnHelp);
+    }
+    ctrl.appendChild(grp);
   } else if (meta.choices && Array.isArray(meta.choices) && meta.choices.length > 0) {
     const sel = document.createElement('select');
     meta.choices.forEach(c => {
@@ -754,21 +1000,20 @@ function buildFieldRow(key) {
     sel.onchange = () => {
       const v = meta.type === 'int' ? parseInt(sel.value, 10) : (meta.type === 'float' ? parseFloat(sel.value) : sel.value);
       setVal(key, v);
+      logUi(`selected ${key}=${v}`);
     };
     ctrl.appendChild(sel);
   } else {
-    const presets = CODEC_PRESETS[key] || meta.presets || (key === 'audio_device' ? state.audioDevices : null);
-    const listId = presets ? `dl_${key}` : '';
-    const itype = (meta.type === 'int' || meta.type === 'float') && !presets ? 'number' : 'text';
+    const itype = (meta.type === 'int' || meta.type === 'float') ? 'number' : 'text';
     const step = meta.type === 'float' ? '0.1' : '1';
-    ctrl.innerHTML = `<input type="${itype}" ${itype==='number'?`step="${step}"`:''} ${listId?`list="${listId}"`:''} value="${esc(val)}">` +
-      (presets ? `<datalist id="${listId}">${presets.map(p => `<option value="${esc(p)}">`).join('')}</datalist>` : '');
+    ctrl.innerHTML = `<input type="${itype}" ${itype==='number'?`step="${step}"`:''} value="${esc(val)}">`;
     const inp = ctrl.querySelector('input');
     inp.onchange = () => {
       let v = inp.value;
       if (meta.type === 'int') { const n = parseInt(v, 10); if (!isNaN(n)) v = n; }
       else if (meta.type === 'float') { const n = parseFloat(v); if (!isNaN(n)) v = n; }
       setVal(key, v);
+      logUi(`edited ${key}=${v}`);
     };
   }
   row.appendChild(ctrl);
@@ -985,6 +1230,12 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('.dropdown-wrap')) {
     document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.remove('open'));
   }
+  if (!e.target.closest('.help-popover') && !e.target.closest('.help-dot')) {
+    closeFieldHelp();
+  }
+  if (!e.target.closest('.combo-wrap') && !e.target.closest('.combo-popup')) {
+    closeComboPopup();
+  }
 });
 
 function getChecked(cls) {
@@ -1061,6 +1312,7 @@ function handleHostMessage(msg) {
     state.savedCfg = JSON.parse(JSON.stringify(state.cfg));
     state.schemaMap = {};
     ((msg.schema && msg.schema.settings) || []).forEach(s => { state.schemaMap[s.key] = s; });
+    state.restartKeys = new Set((msg.schema && msg.schema.restart_keys) || []);
     state.helpdata = msg.helpdata || state.helpdata;
     state.audioDevices = (msg.audio_devices && msg.audio_devices.devices) || [];
     state.paths = msg.paths || {};
@@ -1124,6 +1376,8 @@ function handleHostMessage(msg) {
   } else if (msg.type === 'scroll_test') {
     const pane = document.querySelector('.tab-pane.active');
     if (pane) pane.scrollTop = msg.y || 0;
+  } else if (msg.type === 'open_field_help' && msg.key) {
+    toggleFieldHelp(msg.key, null);
   }
 }
 
@@ -1153,7 +1407,7 @@ function updateTelemetry(st, tel, lst) {
     const c = lst.counts;
     document.getElementById('logLevelCounts').textContent =
       `Level: ${lst.level || 'INFO'} | TRACE: ${c.TRACE||0} | INFO: ${c.INFO||0} | WARNING: ${c.WARNING||0} | ERROR: ${c.ERROR||0}`;
-    document.getElementById('logFileMeta').textContent = lst.path || 'pyir.log';
+    document.getElementById('logFileMeta').textContent = lst.path || 'logs/wcpp23_log_*.log';
   }
 }
 
@@ -1168,6 +1422,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.ctrlKey && e.key === '3') { e.preventDefault(); switchTab('logs'); }
   else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveSettings(); }
   else if (e.key === 'F1') { e.preventDefault(); toggleHelp(); }
+  else if (e.key === 'Escape') { closeFieldHelp(); closeComboPopup(); }
 });
 
 // Boot

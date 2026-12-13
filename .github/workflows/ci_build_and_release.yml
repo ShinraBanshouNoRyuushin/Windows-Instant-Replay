@@ -1,4 +1,4 @@
-name: Build, Stress-Test LBBDSA & Release (v7.0.0 C++23 Embedded libav*)
+name: Build, Stress-Test LBBDSA & Release (v8.0.0 C++23 Embedded libav*)
 
 on:
   push:
@@ -60,7 +60,7 @@ jobs:
         run: |
           cmake -S . -B build -A x64
 
-      - name: Build WindowsInstantReplay v7.0.0 (Release)
+      - name: Build WindowsInstantReplay v8.0.0 (Release)
         shell: pwsh
         run: |
           cmake --build build --config Release --parallel
@@ -68,7 +68,7 @@ jobs:
       - name: Package Portable Release ZIP (Zero External ffmpeg.exe / ffprobe.exe) + SHA256SUMS
         shell: pwsh
         run: |
-          $stage = "release_stage/WindowsInstantReplay_v7.0.0_Cpp23_Win64"
+          $stage = "release_stage/WindowsInstantReplay_v8.0.0_Cpp23_Win64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "build/Release/WindowsInstantReplay.exe" "$stage/WindowsInstantReplay.exe"
           # Bundle ONLY the 5 linked libav* runtime DLLs (NO ffmpeg.exe, NO ffprobe.exe, NO ffplay.exe, NO avfilter/avdevice)
@@ -83,11 +83,11 @@ jobs:
           Copy-Item "LICENSE" "$stage/LICENSE"
           Copy-Item "CHANGELOG.md" "$stage/CHANGELOG.md"
           Get-ChildItem $stage | Format-Table Name, Length -AutoSize
-          Compress-Archive -Path "$stage/*" -DestinationPath "WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip" -Force
-          $zipSize = (Get-Item "WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip").Length
+          Compress-Archive -Path "$stage/*" -DestinationPath "WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip" -Force
+          $zipSize = (Get-Item "WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip").Length
           Write-Host ("Packaged ZIP size: {0:N2} MB ({1} bytes)" -f ($zipSize / 1MB), $zipSize)
-          $hash = (Get-FileHash "WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip" | Out-File -Encoding ascii "SHA256SUMS.txt"
+          $hash = (Get-FileHash "WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip" | Out-File -Encoding ascii "SHA256SUMS.txt"
           Get-Content "SHA256SUMS.txt"
 
       - name: Install Python QA Dependencies (Pillow, numpy) + Runner MP4 Screen Recorder
@@ -102,10 +102,10 @@ jobs:
       - name: Packaged-Archive Clean-Room Unpack & Stress-Test LBBDSA (Zero External FFmpeg PATH)
         shell: pwsh
         run: |
-          $clean = "$env:RUNNER_TEMP\clean_unpack_v7"
+          $clean = "$env:RUNNER_TEMP\clean_unpack_v8"
           if (Test-Path $clean) { Remove-Item -Recurse -Force $clean }
           New-Item -ItemType Directory -Force -Path $clean | Out-Null
-          Expand-Archive -Path "WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip" -DestinationPath $clean -Force
+          Expand-Archive -Path "WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip" -DestinationPath $clean -Force
           $exe = Join-Path $clean "WindowsInstantReplay.exe"
           python tests/windows_lbbdsa_desktop.py $exe lbbdsa_evidence
 
@@ -113,10 +113,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: lbbdsa-v7-evidence
+          name: lbbdsa-v8-evidence
           path: |
             lbbdsa_evidence/
-            WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip
+            WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip
             SHA256SUMS.txt
           retention-days: 14
 
@@ -125,6 +125,6 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            WindowsInstantReplay_v7.0.0_Cpp23_Win64.zip
+            WindowsInstantReplay_v8.0.0_Cpp23_Win64.zip
             SHA256SUMS.txt
           generate_release_notes: true

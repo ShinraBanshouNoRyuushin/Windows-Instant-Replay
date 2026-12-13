@@ -1,5 +1,5 @@
 /**
- * Windows Instant Replay v7.0.0-cpp23 (Glossy OS-Native WebView2 Desktop Edition)
+ * Windows Instant Replay v8.0.0-cpp23 (Glossy OS-Native WebView2 Desktop Edition)
  *
  * - /SUBSYSTEM:WINDOWS native Win32 + OS-Native Edge WebView2 Cyberpunk 2077 2.5D HUD
  * - ZERO HTTP webserve tool (0 listening TCP sockets), ZERO browser launcher, ZERO console window
@@ -46,7 +46,7 @@ using namespace wir;
 
 static int run_windows_self_test() {
     std::cout << "=================================================================\n";
-    std::cout << "  WINDOWS INSTANT REPLAY v7.0.0 — STRESS-TEST LBBDSA SUITE\n";
+    std::cout << "  WINDOWS INSTANT REPLAY v8.0.0 — STRESS-TEST LBBDSA SUITE\n";
     std::cout << "=================================================================\n";
 
     auto check = [](bool cond, const std::string& label) {
@@ -135,7 +135,7 @@ static int run_windows_self_test() {
     std::filesystem::create_directories(tmp_dir, ec);
 
     LogHub test_hub;
-    test_hub.start(tmp_dir / "pyir.log", "INFO", LogOptions{10.0, 3, false, false, true, 1.0, 60.0});
+    test_hub.start(tmp_dir / "logs" / make_startup_log_filename(), "INFO", LogOptions{10.0, 3, false, false, true, 1.0, 60.0});
     test_hub.reconfigure("TRACE", LogOptions{10.0, 3, false, false, true, 1.0, 60.0}, true);
     auto post_reconf = test_hub.snapshot({"INFO", "TRACE"});
     bool saw_restart_msg = false;
@@ -161,7 +161,7 @@ static int run_windows_self_test() {
           "Gate 4c: All 3 Log Export modes + Save Diagnostics ZIP verified");
 
     test_hub.close();
-    auto vrep = verify_log_file(tmp_dir / "pyir.log");
+    auto vrep = verify_log_file(test_hub.log_path());
     check(vrep.ok && vrep.checkpoints >= 1 && vrep.checkpoint_failures == 0,
           "Gate 4d: CRC32 #CHECKPOINT log integrity passed (" + std::to_string(vrep.lines) + " lines, " + std::to_string(vrep.checkpoints) + " checkpoints)");
 
@@ -223,7 +223,7 @@ static int run_windows_self_test() {
         check(false, "Gate 6: Embedded libav* or FFmpeg tools must be present");
     }
 
-    // 7. v7.0.0 Corporate Architecture & Logs.rar Hardening Gates
+    // 7. v8.0.0 Corporate Architecture & Logs.rar Hardening Gates
     check(kHasEmbeddedLibav, "Gate 7a: Embedded in-process libav* 9.1 compiled in (zero external ffmpeg.exe required)");
     check(tools.ffmpeg == "embedded:libav*", "Gate 7a2: resolve_ffmpeg_tools() resolved to embedded:libav*");
 
@@ -293,11 +293,87 @@ static int run_windows_self_test() {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         check(wd.check(10, true, false), "Gate 7f2: FrameStallWatchdog detected frozen frame counter cleanly");
     }
+    // 8. v8.0.0-cpp23 Regression & Parity Gates (Tray, Hotkey, s302m->mp4 Clip Save, Discrete Timestamped Logs)
+    {
+        // Gate 8a: Discrete logs/ directory + wcpp23_log_DD-MM-YYYY_HH-MM-SS-MS.log format + zero pyir
+        std::string lfn = make_startup_log_filename();
+        std::regex log_re(R"(^wcpp23_log_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}-\d{2}-\d{3}\.log$)");
+        check(std::regex_match(lfn, log_re), "Gate 8a1: Startup log filename matches wcpp23_log_DD-MM-YYYY_HH-MM-SS-MS.log (" + lfn + ")");
+        check(app_paths().log_path.parent_path().filename().string() == "logs",
+              "Gate 8a2: Log file resides in discrete logs/ directory (" + app_paths().log_path.string() + ")");
+        std::string lp_lower = app_paths().log_path.string();
+        std::transform(lp_lower.begin(), lp_lower.end(), lp_lower.begin(), [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+        check(lp_lower.find("pyir") == std::string::npos, "Gate 8a3: Zero legacy prefix in log path");
+
+        // Gate 8b: NOTIFYICON_VERSION_4 lParam decoding (fixes dead tray icon!)
+#ifdef _WIN32
+        LPARAM v4_rclick = MAKELPARAM(WM_RBUTTONUP, 1);
+        LPARAM v4_lclick = MAKELPARAM(WM_LBUTTONUP, 1);
+        check(SystemTrayIcon::decode_event(v4_rclick) == WM_RBUTTONUP &&
+              SystemTrayIcon::is_context_menu_event(SystemTrayIcon::decode_event(v4_rclick)),
+              "Gate 8b1: NOTIFYICON_VERSION_4 right-click lParam decoded to WM_RBUTTONUP");
+        check(SystemTrayIcon::decode_event(v4_lclick) == WM_LBUTTONUP &&
+              SystemTrayIcon::is_restore_event(SystemTrayIcon::decode_event(v4_lclick)),
+              "Gate 8b2: NOTIFYICON_VERSION_4 left-click lParam decoded to WM_LBUTTONUP");
+
+        // Gate 8c: HotkeyManager registration & programmatic trigger verification
+        HotkeyManager hk_test;
+        hk_test.start();
+        std::atomic<bool> hk_fired{false};
+        hk_test.set("save_test", "ctrl+shift+alt+f11", [&] { hk_fired.store(true); });
+        bool trig_ok = hk_test.trigger_by_name("save_test");
+        hk_test.stop();
+        check(trig_ok && hk_fired.load(), "Gate 8c: HotkeyManager registration & trigger callback verified");
+#endif
+
+        // Gate 8d: EXACT USER CRASH REGRESSION — h264 + s302m (mpegts) -> .mp4 in-process audio transcode!
+#ifdef WIR_HAS_LIBAV
+        {
+            nlohmann::json s302_cfg = default_config();
+            s302_cfg["video_encoder"] = "libx264";
+            s302_cfg["audio_codec"] = "s302m";
+            s302_cfg["ring_format"] = "mpegts";
+            s302_cfg["container"] = "mp4";
+            s302_cfg["capture"] = "testpattern";
+            s302_cfg["preset"] = "ultrafast";
+            s302_cfg["fps"] = 30;
+            s302_cfg["ring_storage"] = "memory";
+            s302_cfg["ring_size_mb"] = 16;
+            s302_cfg["clip_seconds"] = 2;
+            s302_cfg["audio_source"] = "wasapi";
+            s302_cfg["clip_dir"] = (tmp_dir / "s302m_clips").string();
+
+            std::vector<uint8_t> ts_bytes;
+            LibavLiveSession sess;
+            std::string serr;
+            bool opened = sess.open(s302_cfg, 320, 180, 30,
+                [&](const uint8_t* data, size_t n) { ts_bytes.insert(ts_bytes.end(), data, data + n); },
+                serr, true);
+            if (opened) {
+                std::vector<uint8_t> bgra(320 * 180 * 4, 0x40);
+                std::vector<float> pcm(1600 * 2, 0.05f);
+                for (int f = 0; f < 45; ++f) {
+                    sess.push_bgra_frame(bgra.data(), 320 * 4, 320, 180);
+                    sess.push_audio_f32(pcm.data(), 1600);
+                }
+                sess.close();
+            }
+            auto mp4_out = tmp_dir / "s302m_to_mp4_verified.mp4";
+            std::string rerr;
+            bool saved_ok = opened && !ts_bytes.empty() && libav_remux_bytes_to_file(ts_bytes, "mpegts", mp4_out, rerr, false);
+            double mp4_dur = saved_ok ? libav_probe_duration_seconds(mp4_out.string()) : 0.0;
+            check(saved_ok && mp4_dur >= 0.5,
+                  "Gate 8d: In-process s302m (mpegts) -> .mp4 clip save verified via automatic AAC transcode (dur=" +
+                  std::to_string(mp4_dur) + "s, err=" + rerr + ")");
+        }
+#endif
+    }
+
     log_hub().close();
 
     std::filesystem::remove_all(tmp_dir, ec);
     std::cout << "=================================================================\n";
-    std::cout << "  ALL v7.0.0-cpp23 STRESS-TEST LBBDSA PROGRAMMATIC GATES PASSED!\n";
+    std::cout << "  ALL v8.0.0-cpp23 STRESS-TEST LBBDSA PROGRAMMATIC GATES PASSED!\n";
     std::cout << "=================================================================\n";
     return 0;
 }
@@ -348,7 +424,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return rc;
     }
 
-    HANDLE h_mutex = CreateMutexW(nullptr, TRUE, L"Local\\WindowsInstantReplay_v6_SingleInstance");
+    HANDLE h_mutex = CreateMutexW(nullptr, TRUE, L"Local\\WindowsInstantReplay_v8_SingleInstance");
     if (h_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(L"WIR_NativeDesktopMainWnd", nullptr);
         if (existing) {
@@ -373,7 +449,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         static_cast<double>(cfg.value("log_fsync_seconds", 5)),
         60.0
     };
-    log_hub().start(app_paths().log_path, cfg.value("log_level", std::string("INFO")), lo);
+    log_hub().start(app_paths().log_path, cfg.value("log_level", std::string("TRACE")), lo);
     save_config(cfg, app_paths().config_path);
     apply_self_resources(cfg);
 
@@ -461,7 +537,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--self-test") return run_windows_self_test();
     }
-    std::cout << "Windows Instant Replay v7.0.0 requires Windows to run the native WebView2 Desktop UI.\n";
+    std::cout << "Windows Instant Replay v8.0.0 requires Windows to run the native WebView2 Desktop UI.\n";
     return 0;
 }
 #endif

@@ -509,7 +509,7 @@ class NativeDesktopApp {
         std::vector<std::string> rk;
         int dirty = count_dirty_keys(&rk);
         if (dirty == 0) {
-            set_status("All 140 settings synced with pyir_config.json");
+            set_status("All 140 settings synced with wir_config.json");
         } else {
             set_status(std::to_string(dirty) + " unsaved change(s)" +
                        (rk.empty() ? "" : " (" + std::to_string(rk.size()) + " restart key(s))"));
@@ -1316,7 +1316,7 @@ class NativeDesktopApp {
                     apply_self_resources(cfg_);
                     set_start_with_windows(cfg_.value("start_with_windows", false));
                     log_hub().log("INFO", "gui", "Settings saved to " + app_paths().config_path.string());
-                    set_status("Saved & Applied all 140 settings to pyir_config.json");
+                    set_status("Saved & Applied all 140 settings to wir_config.json");
                 }
                 break;
             }
@@ -1361,7 +1361,7 @@ class NativeDesktopApp {
             case BTN_LOG_CLEAR:
                 if (log_list_) SendMessageW(log_list_, LB_RESETCONTENT, 0, 0);
                 log_rows_.clear();
-                set_status("Log view cleared (on-disk pyir.log preserved)");
+                set_status("Log view cleared (on-disk logs/wcpp23_log_*.log preserved)");
                 break;
             case BTN_LOG_ARCHIVE:
                 toggle_archive_dialog(true);

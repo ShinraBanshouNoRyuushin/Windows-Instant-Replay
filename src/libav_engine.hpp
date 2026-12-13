@@ -50,6 +50,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/audio_fifo.h>
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
@@ -438,13 +439,46 @@ inline nlohmann::json libav_test_codecs_together(const std::string& v_enc_name,
 /**
  * In-process zero-reencode instant clip remux from raw ClockRing bytes -> output file.
  */
+inline bool libav_audio_codec_compatible_with_ext(AVCodecID cid, const AVOutputFormat* ofmt, const std::string& ext) {
+    if (cid == AV_CODEC_ID_S302M) {
+        return (ext == ".ts" || ext == ".m2ts" || ext == ".mpegts" || ext == ".mkv");
+    }
+    if (ext == ".mp4" || ext == ".flv") {
+        if (cid == AV_CODEC_ID_PCM_S16LE || cid == AV_CODEC_ID_PCM_S24LE ||
+            cid == AV_CODEC_ID_PCM_S32LE || cid == AV_CODEC_ID_PCM_F32LE ||
+            cid == AV_CODEC_ID_FLAC || cid == AV_CODEC_ID_ALAC) {
+            return false;
+        }
+    }
+    if (ext == ".webm") {
+        return (cid == AV_CODEC_ID_OPUS || cid == AV_CODEC_ID_VORBIS);
+    }
+    if (ofmt) {
+        int q = avformat_query_codec(ofmt, cid, FF_COMPLIANCE_NORMAL);
+        if (q == 0) return false;
+    }
+    return true;
+}
+
+inline std::string libav_pick_fallback_audio_encoder(const std::string& ext, bool force_aac) {
+    if (ext == ".webm") return "libopus";
+    if (ext == ".avi") return "libmp3lame";
+    if (ext == ".mkv" && !force_aac) return "flac";
+    return "aac";
+}
+
 inline bool libav_remux_bytes_to_file(const std::vector<uint8_t>& raw_bytes,
                                       const std::string& input_fmt_hint,
                                       const std::filesystem::path& out_path,
-                                      std::string& err_out) {
+                                      std::string& err_out,
+                                      bool force_aac = false) {
     init_libav_logging();
+    log_hub().log("TRACE", "libav", "libav_remux_bytes_to_file() entered: bytes=" + std::to_string(raw_bytes.size()) +
+                  " hint=" + input_fmt_hint + " out=" + out_path.string() +
+                  " force_aac=" + std::string(force_aac ? "true" : "false"));
     if (raw_bytes.empty()) {
         err_out = "Input ring snapshot is empty";
+        log_hub().log("ERROR", "libav", err_out);
         return false;
     }
 
@@ -486,6 +520,7 @@ inline bool libav_remux_bytes_to_file(const std::vector<uint8_t>& raw_bytes,
     int rc = avformat_open_input(&in_ctx, nullptr, ifmt, nullptr);
     if (rc < 0) {
         err_out = "avformat_open_input failed: " + av_err_str(rc);
+        log_hub().log("ERROR", "libav", err_out);
         avio_context_free(&in_io);
         avformat_free_context(in_ctx);
         return false;
@@ -493,6 +528,7 @@ inline bool libav_remux_bytes_to_file(const std::vector<uint8_t>& raw_bytes,
     rc = avformat_find_stream_info(in_ctx, nullptr);
     if (rc < 0) {
         err_out = "avformat_find_stream_info failed: " + av_err_str(rc);
+        log_hub().log("ERROR", "libav", err_out);
         avformat_close_input(&in_ctx);
         avio_context_free(&in_io);
         return false;
@@ -502,16 +538,109 @@ inline bool libav_remux_bytes_to_file(const std::vector<uint8_t>& raw_bytes,
     rc = avformat_alloc_output_context2(&out_ctx, nullptr, nullptr, out_path.string().c_str());
     if (rc < 0 || !out_ctx) {
         err_out = "avformat_alloc_output_context2 failed: " + av_err_str(rc);
+        log_hub().log("ERROR", "libav", err_out);
         avformat_close_input(&in_ctx);
         avio_context_free(&in_io);
         return false;
     }
 
+    std::string ext = out_path.extension().string();
+    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+    struct AudioTranscoder {
+        int in_stream = -1;
+        int out_stream = -1;
+        AVCodecContext* dec = nullptr;
+        AVCodecContext* enc = nullptr;
+        SwrContext* swr = nullptr;
+        AVAudioFifo* fifo = nullptr;
+        int64_t next_pts = 0;
+        uint64_t out_pkts = 0;
+        void close() {
+            if (fifo) { av_audio_fifo_free(fifo); fifo = nullptr; }
+            if (swr) { swr_free(&swr); }
+            if (enc) { avcodec_free_context(&enc); }
+            if (dec) { avcodec_free_context(&dec); }
+        }
+    };
+    std::vector<AudioTranscoder> audio_tx;
+
     std::vector<int> stream_map(in_ctx->nb_streams, -1);
+    std::vector<int> tx_for_stream(in_ctx->nb_streams, -1);
     int out_idx = 0;
+
     for (unsigned i = 0; i < in_ctx->nb_streams; ++i) {
         AVStream* ist = in_ctx->streams[i];
         if (ist->codecpar->codec_type != AVMEDIA_TYPE_VIDEO && ist->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+
+        const char* cname = avcodec_get_name(ist->codecpar->codec_id);
+        log_hub().log("TRACE", "libav", "Input stream #" + std::to_string(i) + ": type=" +
+                      (ist->codecpar->codec_type == AVMEDIA_TYPE_VIDEO ? "video" : "audio") +
+                      " codec=" + std::string(cname ? cname : "unknown"));
+
+        if (ist->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+            bool compat = !force_aac && libav_audio_codec_compatible_with_ext(ist->codecpar->codec_id, out_ctx->oformat, ext);
+            if (!compat) {
+                std::string target_enc_name = libav_pick_fallback_audio_encoder(ext, force_aac);
+                const AVCodec* dec_c = avcodec_find_decoder(ist->codecpar->codec_id);
+                const AVCodec* enc_c = avcodec_find_encoder_by_name(target_enc_name.c_str());
+                if (!enc_c) enc_c = avcodec_find_encoder(AV_CODEC_ID_AAC);
+                if (dec_c && enc_c) {
+                    AudioTranscoder tx;
+                    tx.in_stream = static_cast<int>(i);
+                    tx.dec = avcodec_alloc_context3(dec_c);
+                    avcodec_parameters_to_context(tx.dec, ist->codecpar);
+                    if (avcodec_open2(tx.dec, dec_c, nullptr) >= 0) {
+                        tx.enc = avcodec_alloc_context3(enc_c);
+                        int sr = tx.dec->sample_rate > 0 ? tx.dec->sample_rate : 48000;
+                        tx.enc->sample_rate = sr;
+                        tx.enc->time_base = AVRational{1, sr};
+                        if (tx.dec->ch_layout.nb_channels > 0) {
+                            av_channel_layout_copy(&tx.enc->ch_layout, &tx.dec->ch_layout);
+                        } else {
+                            av_channel_layout_default(&tx.enc->ch_layout, 2);
+                        }
+                        tx.enc->sample_fmt = pick_audio_sample_fmt(enc_c);
+                        tx.enc->bit_rate = 320000;
+                        if (out_ctx->oformat->flags & AVFMT_GLOBALHEADER) {
+                            tx.enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+                        }
+                        if (avcodec_open2(tx.enc, enc_c, nullptr) >= 0) {
+                            AVChannelLayout in_ch{};
+                            if (tx.dec->ch_layout.nb_channels > 0) av_channel_layout_copy(&in_ch, &tx.dec->ch_layout);
+                            else av_channel_layout_default(&in_ch, 2);
+                            AVSampleFormat in_fmt = (tx.dec->sample_fmt != AV_SAMPLE_FMT_NONE) ? tx.dec->sample_fmt : AV_SAMPLE_FMT_S32;
+                            if (swr_alloc_set_opts2(&tx.swr, &tx.enc->ch_layout, tx.enc->sample_fmt, tx.enc->sample_rate,
+                                                    &in_ch, in_fmt, sr, 0, nullptr) >= 0 && swr_init(tx.swr) >= 0) {
+                                av_channel_layout_uninit(&in_ch);
+                                tx.fifo = av_audio_fifo_alloc(tx.enc->sample_fmt, tx.enc->ch_layout.nb_channels, 4096);
+                                AVStream* ost = avformat_new_stream(out_ctx, nullptr);
+                                if (ost && tx.fifo) {
+                                    avcodec_parameters_from_context(ost->codecpar, tx.enc);
+                                    ost->time_base = tx.enc->time_base;
+                                    tx.out_stream = out_idx;
+                                    stream_map[i] = out_idx++;
+                                    tx_for_stream[i] = static_cast<int>(audio_tx.size());
+                                    audio_tx.push_back(tx);
+                                    log_hub().log("INFO", "libav", "Audio stream #" + std::to_string(i) + " (" +
+                                                  std::string(cname ? cname : "unknown") + ") incompatible with '" + ext +
+                                                  "' — transcoding in-process to '" + target_enc_name +
+                                                  "' (video remains lossless stream-copy)");
+                                    continue;
+                                }
+                            } else {
+                                av_channel_layout_uninit(&in_ch);
+                            }
+                        }
+                    }
+                    tx.close();
+                }
+                log_hub().log("WARNING", "libav", "Could not initialize in-process audio transcoder for stream #" +
+                              std::to_string(i) + " — skipping incompatible audio stream so video still saves");
+                continue;
+            }
+        }
+
         AVStream* ost = avformat_new_stream(out_ctx, nullptr);
         if (!ost) continue;
         avcodec_parameters_copy(ost->codecpar, ist->codecpar);
@@ -520,20 +649,31 @@ inline bool libav_remux_bytes_to_file(const std::vector<uint8_t>& raw_bytes,
         stream_map[i] = out_idx++;
     }
 
+    auto cleanup_all = [&]() {
+        for (auto& tx : audio_tx) tx.close();
+        if (out_ctx) {
+            if (!(out_ctx->oformat->flags & AVFMT_NOFILE) && out_ctx->pb) {
+                avio_closep(&out_ctx->pb);
+            }
+            avformat_free_context(out_ctx);
+            out_ctx = nullptr;
+        }
+        avformat_close_input(&in_ctx);
+        avio_context_free(&in_io);
+    };
+
     if (!(out_ctx->oformat->flags & AVFMT_NOFILE)) {
         rc = avio_open(&out_ctx->pb, out_path.string().c_str(), AVIO_FLAG_WRITE);
         if (rc < 0) {
             err_out = "avio_open(" + out_path.string() + ") failed: " + av_err_str(rc);
-            avformat_free_context(out_ctx);
-            avformat_close_input(&in_ctx);
-            avio_context_free(&in_io);
+            log_hub().log("ERROR", "libav", err_out);
+            cleanup_all();
             return false;
         }
+        log_hub().log("TRACE", "io", "avio_open() opened output clip file for writing: " + out_path.string());
     }
 
     AVDictionary* opts = nullptr;
-    std::string ext = out_path.extension().string();
-    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (ext == ".mp4" || ext == ".mov") {
         av_dict_set(&opts, "movflags", "+faststart", 0);
     }
@@ -541,23 +681,103 @@ inline bool libav_remux_bytes_to_file(const std::vector<uint8_t>& raw_bytes,
     av_dict_free(&opts);
     if (rc < 0) {
         err_out = "avformat_write_header failed: " + av_err_str(rc);
-        if (out_ctx->pb) avio_closep(&out_ctx->pb);
-        avformat_free_context(out_ctx);
-        avformat_close_input(&in_ctx);
-        avio_context_free(&in_io);
+        log_hub().log("ERROR", "libav", err_out);
+        cleanup_all();
         return false;
     }
 
     std::vector<int64_t> first_dts(in_ctx->nb_streams, AV_NOPTS_VALUE);
     std::vector<int64_t> last_dts(in_ctx->nb_streams, AV_NOPTS_VALUE);
     AVPacket* pkt = av_packet_alloc();
+    AVPacket* enc_pkt = av_packet_alloc();
+    AVFrame* dec_fr = av_frame_alloc();
     uint64_t written_pkts = 0;
+    uint64_t video_pkts = 0;
+    uint64_t audio_pkts = 0;
+
+    auto drain_audio_tx = [&](AudioTranscoder& tx, bool flush_all) {
+        int frame_sz = tx.enc->frame_size > 0 ? tx.enc->frame_size : 1024;
+        while (av_audio_fifo_size(tx.fifo) >= frame_sz || (flush_all && av_audio_fifo_size(tx.fifo) > 0)) {
+            int n = std::min(frame_sz, av_audio_fifo_size(tx.fifo));
+            AVFrame* afr = av_frame_alloc();
+            afr->nb_samples = n;
+            afr->format = tx.enc->sample_fmt;
+            afr->sample_rate = tx.enc->sample_rate;
+            av_channel_layout_copy(&afr->ch_layout, &tx.enc->ch_layout);
+            if (av_frame_get_buffer(afr, 0) >= 0) {
+                av_audio_fifo_read(tx.fifo, reinterpret_cast<void**>(afr->data), n);
+                afr->pts = tx.next_pts;
+                tx.next_pts += n;
+                if (avcodec_send_frame(tx.enc, afr) >= 0) {
+                    while (avcodec_receive_packet(tx.enc, enc_pkt) >= 0) {
+                        AVStream* ost = out_ctx->streams[tx.out_stream];
+                        av_packet_rescale_ts(enc_pkt, tx.enc->time_base, ost->time_base);
+                        enc_pkt->stream_index = tx.out_stream;
+                        enc_pkt->pos = -1;
+                        if (av_interleaved_write_frame(out_ctx, enc_pkt) >= 0) {
+                            written_pkts++;
+                            audio_pkts++;
+                            tx.out_pkts++;
+                        }
+                        av_packet_unref(enc_pkt);
+                    }
+                }
+            }
+            av_frame_free(&afr);
+        }
+        if (flush_all) {
+            avcodec_send_frame(tx.enc, nullptr);
+            while (avcodec_receive_packet(tx.enc, enc_pkt) >= 0) {
+                AVStream* ost = out_ctx->streams[tx.out_stream];
+                av_packet_rescale_ts(enc_pkt, tx.enc->time_base, ost->time_base);
+                enc_pkt->stream_index = tx.out_stream;
+                enc_pkt->pos = -1;
+                if (av_interleaved_write_frame(out_ctx, enc_pkt) >= 0) {
+                    written_pkts++;
+                    audio_pkts++;
+                    tx.out_pkts++;
+                }
+                av_packet_unref(enc_pkt);
+            }
+        }
+    };
+
     while (av_read_frame(in_ctx, pkt) >= 0) {
         int si = pkt->stream_index;
         if (si < 0 || static_cast<size_t>(si) >= stream_map.size() || stream_map[si] < 0) {
             av_packet_unref(pkt);
             continue;
         }
+        if (tx_for_stream[si] >= 0) {
+            auto& tx = audio_tx[tx_for_stream[si]];
+            if (avcodec_send_packet(tx.dec, pkt) >= 0) {
+                while (avcodec_receive_frame(tx.dec, dec_fr) >= 0) {
+                    int max_out = static_cast<int>(av_rescale_rnd(
+                        swr_get_delay(tx.swr, tx.dec->sample_rate) + dec_fr->nb_samples,
+                        tx.enc->sample_rate, tx.dec->sample_rate, AV_ROUND_UP));
+                    if (max_out > 0) {
+                        uint8_t** conv = nullptr;
+                        int conv_ls = 0;
+                        if (av_samples_alloc_array_and_samples(&conv, &conv_ls, tx.enc->ch_layout.nb_channels,
+                                                               max_out, tx.enc->sample_fmt, 0) >= 0) {
+                            int got = swr_convert(tx.swr, conv, max_out,
+                                                  const_cast<const uint8_t**>(dec_fr->extended_data), dec_fr->nb_samples);
+                            if (got > 0) {
+                                av_audio_fifo_realloc(tx.fifo, av_audio_fifo_size(tx.fifo) + got);
+                                av_audio_fifo_write(tx.fifo, reinterpret_cast<void**>(conv), got);
+                            }
+                            av_freep(&conv[0]);
+                            av_freep(&conv);
+                        }
+                    }
+                    av_frame_unref(dec_fr);
+                    drain_audio_tx(tx, false);
+                }
+            }
+            av_packet_unref(pkt);
+            continue;
+        }
+
         AVStream* ist = in_ctx->streams[si];
         AVStream* ost = out_ctx->streams[stream_map[si]];
         if (first_dts[si] == AV_NOPTS_VALUE) {
@@ -575,23 +795,57 @@ inline bool libav_remux_bytes_to_file(const std::vector<uint8_t>& raw_bytes,
         }
         pkt->stream_index = stream_map[si];
         pkt->pos = -1;
-        if (av_interleaved_write_frame(out_ctx, pkt) >= 0) written_pkts++;
+        if (av_interleaved_write_frame(out_ctx, pkt) >= 0) {
+            written_pkts++;
+            if (ist->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) video_pkts++;
+            else audio_pkts++;
+        }
         av_packet_unref(pkt);
     }
 
-    av_write_trailer(out_ctx);
-    av_packet_free(&pkt);
-    if (!(out_ctx->oformat->flags & AVFMT_NOFILE) && out_ctx->pb) {
-        avio_closep(&out_ctx->pb);
+    // Flush all in-process audio transcoders cleanly
+    for (auto& tx : audio_tx) {
+        avcodec_send_packet(tx.dec, nullptr);
+        while (avcodec_receive_frame(tx.dec, dec_fr) >= 0) {
+            int max_out = static_cast<int>(av_rescale_rnd(
+                swr_get_delay(tx.swr, tx.dec->sample_rate) + dec_fr->nb_samples,
+                tx.enc->sample_rate, tx.dec->sample_rate, AV_ROUND_UP));
+            if (max_out > 0) {
+                uint8_t** conv = nullptr;
+                int conv_ls = 0;
+                if (av_samples_alloc_array_and_samples(&conv, &conv_ls, tx.enc->ch_layout.nb_channels,
+                                                       max_out, tx.enc->sample_fmt, 0) >= 0) {
+                    int got = swr_convert(tx.swr, conv, max_out,
+                                          const_cast<const uint8_t**>(dec_fr->extended_data), dec_fr->nb_samples);
+                    if (got > 0) {
+                        av_audio_fifo_realloc(tx.fifo, av_audio_fifo_size(tx.fifo) + got);
+                        av_audio_fifo_write(tx.fifo, reinterpret_cast<void**>(conv), got);
+                    }
+                    av_freep(&conv[0]);
+                    av_freep(&conv);
+                }
+            }
+            av_frame_unref(dec_fr);
+        }
+        drain_audio_tx(tx, true);
     }
-    avformat_free_context(out_ctx);
-    avformat_close_input(&in_ctx);
-    avio_context_free(&in_io);
+
+    av_write_trailer(out_ctx);
+    av_frame_free(&dec_fr);
+    av_packet_free(&enc_pkt);
+    av_packet_free(&pkt);
+    cleanup_all();
 
     if (written_pkts == 0) {
         err_out = "Remux produced 0 packets";
+        log_hub().log("ERROR", "libav", err_out);
         return false;
     }
+    std::error_code ec;
+    uint64_t out_bytes = std::filesystem::exists(out_path, ec) ? std::filesystem::file_size(out_path, ec) : 0;
+    log_hub().log("INFO", "libav", "libav_remux_bytes_to_file() OK: file=" + out_path.filename().string() +
+                  " bytes=" + std::to_string(out_bytes) + " video_pkts=" + std::to_string(video_pkts) +
+                  " audio_pkts=" + std::to_string(audio_pkts) + " transcoded_audio_streams=" + std::to_string(audio_tx.size()));
     return true;
 }
 

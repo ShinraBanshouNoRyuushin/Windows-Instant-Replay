@@ -1,7 +1,7 @@
 #pragma once
 /**
  * FFmpeg tool resolution, compatibility enforcement, CLI patching/auto-reversion,
- * codec self-testing, and update checking (1:1 port of pyir_ffmpeg.py).
+ * codec self-testing, and update checking (1:1 port of legacy ffmpeg).
  */
 
 #include <algorithm>
@@ -47,7 +47,7 @@ inline bool starts_with_any(const std::string& n, const std::vector<std::string>
     return false;
 }
 
-// ---- Exact Container / Codec Compatibility Matrix (1:1 with pyir_ffmpeg.py) ----
+// ---- Exact Container / Codec Compatibility Matrix (1:1 with legacy ffmpeg) ----
 inline std::string norm_container(const std::string& container) {
     std::string c = to_lower_copy(trim_copy(container.empty() ? "mpegts" : container));
     if (c == "ts" || c == "mpegtsraw") return "mpegts";

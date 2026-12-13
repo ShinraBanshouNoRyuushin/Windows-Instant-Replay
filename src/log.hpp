@@ -1,14 +1,13 @@
 #pragma once
 /**
  * Central logging for Windows Instant Replay (C++23 Edition).
- * 1:1 port of pyir_log.py:
  *  - Levels: TRACE (5) < INFO (20) < WARNING (30) < ERROR (40)
- *  - Dedicated writer thread, size rotation (pyir.log -> pyir.1.log ...), rotate_on_start
- *  - Periodic integrity checkpoints: "#CHECKPOINT lines=<n> crc32=<hex>" + verify_file()
+ *  - Discrete logs/ directory with a fresh startup file on every launch:
+ *      logs/wcpp23_log_DD-MM-YYYY_HH-MM-SS-MS.log (24-hour clock)
+ *  - Dedicated writer thread, size rotation, periodic IEEE 802.3 CRC32 integrity checkpoints
  *  - Per-level ring buffers (20,000 entries each) so high-volume TRACE never evicts INFO/WARNING/ERROR
- *  - 1:1 parity between GUI console log view and disk log file (including multi-line details)
+ *  - 1:1 parity between GUI console log view and disk log file
  *  - export_logs_by_levels() supporting Individual Folder, Individual .zip, and Accumulated .zip
- *    named "Logs for %Day%-%Date%-%Time%[.zip]"
  */
 
 #include <algorithm>
@@ -32,6 +31,7 @@
 #include <vector>
 
 #include "json.hpp"
+#include "paths.hpp"
 
 #ifdef _WIN32
 #include <io.h>
@@ -62,7 +62,7 @@ inline std::string level_to_name(int lv) {
     return "INFO";
 }
 
-// IEEE 802.3 CRC32 (matches Python zlib.crc32)
+// IEEE 802.3 CRC32
 inline uint32_t crc32_update(uint32_t crc, const uint8_t* data, size_t len) {
     static uint32_t table[256];
     static bool init = false;
@@ -133,10 +133,10 @@ public:
         uint32_t crc = crc32_bytes(content);
         uint32_t sz = static_cast<uint32_t>(content.size());
 
-        write_u32(out_, 0x04034b50u); // Local file header signature
-        write_u16(out_, 20);          // Version needed
-        write_u16(out_, 0x0800);      // UTF-8 flag
-        write_u16(out_, 0);           // Method: STORE
+        write_u32(out_, 0x04034b50u);
+        write_u16(out_, 20);
+        write_u16(out_, 0x0800);
+        write_u16(out_, 0);
         write_u16(out_, dtime);
         write_u16(out_, ddate);
         write_u32(out_, crc);
@@ -155,7 +155,7 @@ public:
         if (!out_.is_open()) return;
         uint32_t cd_offset = static_cast<uint32_t>(out_.tellp());
         for (const auto& e : entries_) {
-            write_u32(out_, 0x02014b50u); // Central directory signature
+            write_u32(out_, 0x02014b50u);
             write_u16(out_, 20);
             write_u16(out_, 20);
             write_u16(out_, 0x0800);
@@ -175,7 +175,7 @@ public:
             out_.write(e.name.data(), static_cast<std::streamsize>(e.name.size()));
         }
         uint32_t cd_size = static_cast<uint32_t>(out_.tellp()) - cd_offset;
-        write_u32(out_, 0x06054b50u); // End of central directory
+        write_u32(out_, 0x06054b50u);
         write_u16(out_, 0);
         write_u16(out_, 0);
         write_u16(out_, static_cast<uint16_t>(entries_.size()));
@@ -300,8 +300,8 @@ inline std::string format_timestamp(double ts, bool with_date = true) {
 #endif
     char buf[64]{};
     if (with_date) {
-        std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d.%03d",
-                      lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+        std::snprintf(buf, sizeof(buf), "%02d-%02d-%04d %02d:%02d:%02d.%03d",
+                      lt.tm_mday, lt.tm_mon + 1, lt.tm_year + 1900,
                       lt.tm_hour, lt.tm_min, lt.tm_sec, ms);
     } else {
         std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%03d",
@@ -352,7 +352,7 @@ class LogHub {
         std::ostringstream oss;
         std::string ts = format_timestamp(e.ts, true);
         oss << ts << " | " << std::left << std::setw(7) << e.level
-            << " | " << std::left << std::setw(8) << e.component
+            << " | " << std::left << std::setw(10) << e.component
             << " | " << std::left << std::setw(14) << e.thread_name
             << " | " << e.message << "\n";
         return oss.str();
@@ -383,7 +383,9 @@ class LogHub {
 
     void open_file_locked(bool append) {
         std::error_code ec;
-        std::filesystem::create_directories(path_.parent_path(), ec);
+        if (!path_.parent_path().empty()) {
+            std::filesystem::create_directories(path_.parent_path(), ec);
+        }
         fp_ = std::fopen(path_.string().c_str(), append ? "ab" : "wb");
         cp_crc_ = 0;
         cp_lines_ = 0;
@@ -405,7 +407,6 @@ class LogHub {
         }
         current_size_ += written;
         if (!is_checkpoint) {
-            // Compute CRC per line so verify_log_file matches 1:1 even for multi-line messages
             size_t start = 0;
             while (start < raw.size()) {
                 size_t nl = raw.find('\n', start);
@@ -429,8 +430,8 @@ class LogHub {
             last_fsync_ = now;
         }
         if (opts_.integrity && cp_lines_ > 0 && (now - last_cp_ >= opts_.checkpoint_s)) {
-            char cp_buf[128]{};
-            std::snprintf(cp_buf, sizeof(cp_buf), "%s | INFO    | log      | log-writer     | #CHECKPOINT lines=%llu crc32=%08x\n",
+            char cp_buf[160]{};
+            std::snprintf(cp_buf, sizeof(cp_buf), "%s | INFO    | log        | log-writer     | #CHECKPOINT lines=%llu crc32=%08x\n",
                           format_timestamp(now, true).c_str(),
                           static_cast<unsigned long long>(cp_lines_),
                           cp_crc_);
@@ -465,8 +466,8 @@ class LogHub {
         if (fp_) {
             if (opts_.integrity && cp_lines_ > 0) {
                 double now = now_epoch_seconds();
-                char cp_buf[128]{};
-                std::snprintf(cp_buf, sizeof(cp_buf), "%s | INFO    | log      | log-writer     | #CHECKPOINT lines=%llu crc32=%08x\n",
+                char cp_buf[160]{};
+                std::snprintf(cp_buf, sizeof(cp_buf), "%s | INFO    | log        | log-writer     | #CHECKPOINT lines=%llu crc32=%08x\n",
                               format_timestamp(now, true).c_str(),
                               static_cast<unsigned long long>(cp_lines_),
                               cp_crc_);
@@ -491,21 +492,17 @@ public:
             level_.store(level_from_name(level_name));
             last_fsync_ = now_epoch_seconds();
             last_cp_ = last_fsync_;
-            std::error_code ec;
-            if (opts_.rotate_on_start && std::filesystem::exists(path_, ec) && std::filesystem::file_size(path_, ec) > 0) {
-                auto prev = path_.parent_path() / (path_.stem().string() + ".previous" + path_.extension().string());
-                std::filesystem::remove(prev, ec);
-                std::filesystem::rename(path_, prev, ec);
-            }
             open_file_locked(false);
             running_.store(true);
         }
         writer_ = std::thread(&LogHub::writer_loop, this);
-        log("INFO", "app", "=== log started === | log level " + level_name_);
+        log("INFO", "app", "=== Windows Instant Replay v8.0.0-cpp23 log started === | file=" + path_.filename().string() + " | level=" + level_name_);
+        log("TRACE", "io", "opened log file handle: path=" + path_.string() + " max_mb=" + std::to_string(opts_.max_mb) + " fsync_s=" + std::to_string(opts_.fsync_s));
     }
 
     void reconfigure(const std::string& level_name, const LogOptions& opts, bool restart_file) {
         std::string old_lv;
+        std::filesystem::path new_path;
         {
             std::lock_guard<std::mutex> lk(mu_);
             old_lv = level_name_;
@@ -518,6 +515,10 @@ public:
                     std::fclose(fp_);
                     fp_ = nullptr;
                 }
+                if (!path_.parent_path().empty()) {
+                    path_ = path_.parent_path() / make_startup_log_filename();
+                }
+                new_path = path_;
                 open_file_locked(false);
                 ring_.clear();
                 per_level_.clear();
@@ -526,8 +527,9 @@ public:
             }
         }
         if (restart_file) {
-            log("INFO", "log", "log file restarted from scratch: logging level changed " + old_lv + " -> " + level_name);
-            log("TRACE", "log", "trace logging stream active (level=" + level_name + ", generation=" + std::to_string(generation_.load()) + ")");
+            app_paths().log_path = new_path;
+            log("INFO", "log", "log file restarted from scratch: logging level changed " + old_lv + " -> " + level_name + " | file=" + new_path.filename().string());
+            log("TRACE", "log", "trace logging stream active (level=" + level_name + ", generation=" + std::to_string(generation_.load()) + ", path=" + new_path.string() + ")");
         }
     }
 
@@ -551,7 +553,7 @@ public:
 
     std::string build_diagnostics_text(const nlohmann::json& cfg, const nlohmann::json& status) const {
         std::ostringstream oss;
-        oss << "=== Windows Instant Replay v7.0.0-cpp23 Diagnostics ===\n";
+        oss << "=== Windows Instant Replay v8.0.0-cpp23 Diagnostics ===\n";
         oss << "Timestamp: " << format_timestamp(now_epoch_seconds(), true) << "\n";
         oss << "Log Status: " << status_json().dump(2) << "\n\n";
         oss << "Engine Status: " << status.dump(2) << "\n\n";
@@ -580,7 +582,7 @@ public:
         localtime_r(&secs, &lt);
 #endif
         char tbuf[64]{};
-        std::strftime(tbuf, sizeof(tbuf), "Diagnostics_%Y-%m-%d_%H-%M-%S.zip", &lt);
+        std::strftime(tbuf, sizeof(tbuf), "Diagnostics_%d-%m-%Y_%H-%M-%S.zip", &lt);
         auto zpath = diag_dir / tbuf;
         MiniZipWriter zw(zpath);
         zw.add_entry("diagnostics.txt", build_diagnostics_text(cfg, status));
@@ -589,7 +591,7 @@ public:
         auto entries = snapshot({"ERROR", "WARNING", "INFO", "TRACE"});
         std::ostringstream lss;
         for (const auto& e : entries) lss << format_disk_line(e);
-        zw.add_entry("pyir_snapshot.log", lss.str());
+        zw.add_entry("wcpp23_snapshot.log", lss.str());
         zw.close();
         return {{"ok", true}, {"path", zpath.string()}};
     }
@@ -606,7 +608,7 @@ public:
         if (opts_.integrity && cp_lines_ > 0) {
             double now = now_epoch_seconds();
             char cp_buf[160]{};
-            std::snprintf(cp_buf, sizeof(cp_buf), "%s | INFO    | log      | log-writer     | #CHECKPOINT lines=%llu crc32=%08x\n",
+            std::snprintf(cp_buf, sizeof(cp_buf), "%s | INFO    | log        | log-writer     | #CHECKPOINT lines=%llu crc32=%08x\n",
                           format_timestamp(now, true).c_str(),
                           static_cast<unsigned long long>(cp_lines_),
                           cp_crc_);
@@ -676,6 +678,7 @@ public:
         return {
             {"level", level_name_},
             {"path", path_.string()},
+            {"filename", path_.filename().string()},
             {"size", current_size_.load()},
             {"rotations", rotations_.load()},
             {"io_errors", io_errors_.load()},
@@ -692,14 +695,13 @@ public:
     nlohmann::json export_logs_by_levels(
         const std::filesystem::path& app_dir,
         const std::vector<std::string>& levels,
-        const std::string& mode,       // "Individual" | "Accumulated"
+        const std::string& mode,
         bool do_archive) const
     {
         std::set<std::string> wanted(levels.begin(), levels.end());
         if (wanted.empty()) wanted = {"ERROR", "WARNING", "INFO", "TRACE"};
         auto entries = snapshot(wanted);
 
-        // Format "Logs for %A-%d-%m-%Y-%H-%M-%S-%ms"
         double now = now_epoch_seconds();
         std::time_t secs = static_cast<std::time_t>(now);
         int ms = static_cast<int>((now - static_cast<double>(secs)) * 1000.0);

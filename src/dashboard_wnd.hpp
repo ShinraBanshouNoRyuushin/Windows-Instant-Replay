@@ -1,14 +1,14 @@
 #pragma once
 /**
- * Native Windows Desktop Dashboard & Universal FFmpeg Video Player Window.
+ * Glossy Cyberpunk 2077 2.5D Native Desktop Dashboard & Universal In-Process Video Player.
  *
- * - Real native Win32 desktop window (supports optional WS_EX_NOACTIVATE overlay mode
- *   when opened over a fullscreen game, or normal interactive desktop mode).
- * - Decodes ANY codec/container supported by FFmpeg (H.264, HEVC, AV1, VP9, ProRes,
- *   FFV1, s302m, FLAC, PCM) via piped raw BGR24 frames blitted with StretchDIBits
- *   into a double-buffered GDI+ Cyberpunk canvas (zero Frame-1 freeze).
- * - Full clip browser: list, refresh, open in Explorer, delete, Play/Pause, Restart,
- *   interactive progress/seek bar, live timestamp and decoded frame counter.
+ * - 100% custom-drawn double-buffered GDI+ Cyberpunk 2077 2.5D HUD (ZERO barebones Win32
+ *   LISTBOX or BUTTON child controls — matches the main GUI's glossy obsidian/cyan/yellow aesthetic!).
+ * - Supports optional WS_EX_NOACTIVATE overlay mode over fullscreen games or normal desktop mode.
+ * - Decodes ANY codec/container in-process via libavcodec/libswscale -> StretchDIBits (zero Frame-1 freeze).
+ * - Rich clip card browser with hover/active neon borders, mousewheel scroll, Sort pills (Newest/Oldest/Largest),
+ *   glowing interactive seek bar, Play/Pause, Restart, Open External, Open Folder, Refresh, Delete, Close,
+ *   keyboard controls (Esc/Space/Up/Down/Enter), and exhaustive TRACE/INFO logging.
  */
 
 #include <algorithm>
@@ -33,7 +33,6 @@
 #ifdef _WIN32
 #include <dwmapi.h>
 #include <objidl.h>
-#include <uxtheme.h>
 #include <windows.h>
 namespace Gdiplus { using std::min; using std::max; }
 #include <gdiplus.h>
@@ -45,40 +44,48 @@ inline constexpr UINT WM_WIR_DASH_FRAME = WM_APP + 210;
 
 class NativeDashboardWindow {
 #ifdef _WIN32
-    static constexpr int VID_W = 640;
-    static constexpr int VID_H = 360;
+    static constexpr int VID_W = 800;
+    static constexpr int VID_H = 450;
     static constexpr int VID_FPS = 30;
     static constexpr size_t FRAME_BYTES = static_cast<size_t>(VID_W) * VID_H * 3;
 
-    enum CtrlId : int {
-        ID_CLIP_LIST = 5101,
-        ID_BTN_REFRESH = 5102,
-        ID_BTN_OPEN_DIR = 5103,
-        ID_BTN_DELETE = 5104,
-        ID_BTN_PLAY_PAUSE = 5105,
-        ID_BTN_RESTART = 5106
+    enum BtnId : int {
+        BTN_NONE = 0,
+        BTN_SORT_NEWEST,
+        BTN_SORT_OLDEST,
+        BTN_SORT_LARGEST,
+        BTN_REFRESH,
+        BTN_OPEN_DIR,
+        BTN_CLOSE,
+        BTN_PLAY_PAUSE,
+        BTN_RESTART,
+        BTN_OPEN_EXT,
+        BTN_DELETE
+    };
+
+    struct HudBtn {
+        BtnId id = BTN_NONE;
+        RECT rc{};
+        std::wstring label;
+        bool accent = false;
+        bool danger = false;
+        bool active = false;
     };
 
     HWND hwnd_{nullptr};
-    HWND list_hwnd_{nullptr};
-    HWND btn_refresh_{nullptr};
-    HWND btn_open_{nullptr};
-    HWND btn_delete_{nullptr};
-    HWND btn_play_{nullptr};
-    HWND btn_restart_{nullptr};
-
     HICON icon_big_{nullptr};
     HICON icon_small_{nullptr};
-    HFONT font_ui_{nullptr};
-    HFONT font_bold_{nullptr};
-    HFONT font_mono_{nullptr};
-    HBRUSH br_panel_{nullptr};
 
     nlohmann::json cfg_;
     std::string ffmpeg_bin_;
     std::string ffprobe_bin_;
+    std::string sort_mode_{"newest"};
     std::vector<nlohmann::json> clips_;
     int selected_idx_{-1};
+    int hover_clip_idx_{-1};
+    BtnId hover_btn_{BTN_NONE};
+    int scroll_y_{0};
+    int max_scroll_y_{0};
 
     // Video playback state
     std::mutex frame_mu_;
@@ -92,11 +99,13 @@ class NativeDashboardWindow {
     std::string current_clip_path_;
     std::string current_clip_name_;
     std::thread dec_th_;
-    HANDLE dec_proc_{nullptr};
-    std::mutex proc_mu_;
 
+    // Layout rects
+    RECT list_rc_{};
     RECT video_rc_{};
     RECT seek_rc_{};
+    std::vector<HudBtn> buttons_;
+    std::vector<RECT> clip_card_rects_;
 
     static std::string fmt_time(double sec) {
         if (sec < 0.0) sec = 0.0;
@@ -110,45 +119,57 @@ class NativeDashboardWindow {
         return std::string(buf);
     }
 
+    static Gdiplus::Color parse_gdip_color(const std::string& hex, BYTE alpha, Gdiplus::Color fallback) {
+        if (hex.size() == 7 && hex[0] == '#') {
+            unsigned int r = 0, g = 0, b = 0;
+            if (std::sscanf(hex.c_str() + 1, "%02x%02x%02x", &r, &g, &b) == 3) {
+                return Gdiplus::Color(alpha, static_cast<BYTE>(r), static_cast<BYTE>(g), static_cast<BYTE>(b));
+            }
+        }
+        return fallback;
+    }
+
+    static void add_round_rect(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float r) {
+        float d = std::min({r * 2.0f, w, h});
+        if (d <= 0.5f) {
+            path.AddRectangle(Gdiplus::RectF(x, y, w, h));
+            return;
+        }
+        path.AddArc(x, y, d, d, 180.0f, 90.0f);
+        path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+        path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+        path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+        path.CloseFigure();
+    }
+
     void stop_decoder() {
         stop_dec_.store(true);
         playing_.store(false);
-        {
-            std::lock_guard<std::mutex> lk(proc_mu_);
-            if (dec_proc_) {
-                TerminateProcess(dec_proc_, 0);
-            }
-        }
-        if (dec_th_.joinable()) dec_th_.join();
-        {
-            std::lock_guard<std::mutex> lk(proc_mu_);
-            if (dec_proc_) {
-                CloseHandle(dec_proc_);
-                dec_proc_ = nullptr;
-            }
+        if (dec_th_.joinable()) {
+            log_hub().log("TRACE", "dashboard", "Stopping in-process libavcodec dashboard decoder thread");
+            dec_th_.join();
         }
     }
 
     void start_playback(const std::string& path, double start_sec = 0.0) {
         stop_decoder();
-        if (path.empty() || ffmpeg_bin_.empty()) return;
+        if (path.empty()) return;
 
         current_clip_path_ = path;
         current_clip_name_ = std::filesystem::path(path).filename().string();
-        if (!ffprobe_bin_.empty()) {
-            double d = probe_duration_seconds(ffprobe_bin_, path);
-            if (d > 0.0) total_sec_ = d;
-        }
+        log_hub().log("INFO", "dashboard", "Starting playback: clip='" + current_clip_name_ +
+                      "' start_sec=" + std::to_string(start_sec));
+
+        double d = probe_duration_seconds(ffprobe_bin_, path);
+        if (d > 0.0) total_sec_ = d;
         cur_sec_ = start_sec;
         decoded_frames_.store(static_cast<int>(start_sec * VID_FPS));
         stop_dec_.store(false);
         playing_.store(true);
-        if (btn_play_) SetWindowTextW(btn_play_, L"Pause");
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 
-        std::string ffm = ffmpeg_bin_;
-        dec_th_ = std::thread([this, ffm, path, start_sec]() {
+        dec_th_ = std::thread([this, path, start_sec]() {
 #ifdef WIR_HAS_LIBAV
-            (void)ffm;
             libav_decode_video_loop(path, start_sec, VID_W, VID_H, VID_FPS, stop_dec_, playing_,
                 [this](std::vector<uint8_t>&& bgr, double pts_s) {
                     {
@@ -158,228 +179,321 @@ class NativeDashboardWindow {
                     }
                     int f = decoded_frames_.fetch_add(1) + 1;
                     cur_sec_ = (pts_s > 0.0) ? pts_s : (static_cast<double>(f) / VID_FPS);
-                    if (hwnd_) if (IsWindow(hwnd_)) PostMessageW(hwnd_, WM_WIR_DASH_FRAME, 0, 0);
+                    if (total_sec_ < cur_sec_) total_sec_ = cur_sec_;
+                    if (hwnd_ && IsWindow(hwnd_)) PostMessageW(hwnd_, WM_WIR_DASH_FRAME, 0, 0);
                 });
-            playing_.store(false);
-            if (hwnd_) if (IsWindow(hwnd_)) PostMessageW(hwnd_, WM_WIR_DASH_FRAME, 1, 0);
-            return;
 #endif
-            char ss_buf[32];
-            std::snprintf(ss_buf, sizeof(ss_buf), "%.3f", std::max(0.0, start_sec));
-            std::string cmd = "\"" + ffm + "\" -hide_banner -loglevel error -ss " + ss_buf +
-                              " -i \"" + path + "\" -vf \"scale=" + std::to_string(VID_W) + ":" + std::to_string(VID_H) +
-                              ":force_original_aspect_ratio=decrease,pad=" + std::to_string(VID_W) + ":" + std::to_string(VID_H) +
-                              ":(ow-iw)/2:(oh-ih)/2:color=#0a0b10\" -r " + std::to_string(VID_FPS) +
-                              " -f rawvideo -pix_fmt bgr24 pipe:1";
-
-            SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-            HANDLE hRead = nullptr, hWrite = nullptr;
-            if (!CreatePipe(&hRead, &hWrite, &sa, static_cast<DWORD>(FRAME_BYTES * 2))) return;
-            SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
-
-            STARTUPINFOW si{};
-            si.cb = sizeof(si);
-            si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-            si.wShowWindow = SW_HIDE;
-            si.hStdOutput = hWrite;
-            si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-
-            PROCESS_INFORMATION pi{};
-            std::wstring wcmd = utf8_to_wide(cmd);
-            BOOL ok = CreateProcessW(nullptr, wcmd.data(), nullptr, nullptr, TRUE,
-                                     CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-            CloseHandle(hWrite);
-            if (!ok) {
-                CloseHandle(hRead);
-                return;
-            }
-            {
-                std::lock_guard<std::mutex> lk(proc_mu_);
-                dec_proc_ = pi.hProcess;
-            }
-            CloseHandle(pi.hThread);
-
-            std::vector<uint8_t> buf(FRAME_BYTES);
-            const auto frame_period = std::chrono::microseconds(1000000 / VID_FPS);
-            auto next_tick = std::chrono::steady_clock::now();
-
-            while (!stop_dec_.load()) {
-                if (!playing_.load()) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-                    next_tick = std::chrono::steady_clock::now();
-                    continue;
-                }
-                size_t got = 0;
-                while (got < FRAME_BYTES && !stop_dec_.load()) {
-                    DWORD n = 0;
-                    if (!ReadFile(hRead, buf.data() + got, static_cast<DWORD>(FRAME_BYTES - got), &n, nullptr) || n == 0) {
-                        got = 0;
-                        break;
-                    }
-                    got += n;
-                }
-                if (got < FRAME_BYTES) break;
-
-                {
-                    std::lock_guard<std::mutex> lk(frame_mu_);
-                    frame_bgr_ = buf;
-                    has_frame_ = true;
-                }
-                int f = decoded_frames_.fetch_add(1) + 1;
-                cur_sec_ = static_cast<double>(f) / static_cast<double>(VID_FPS);
-                if (total_sec_ < cur_sec_) total_sec_ = cur_sec_;
-
-                if (hwnd_ && IsWindow(hwnd_)) {
-                    PostMessageW(hwnd_, WM_WIR_DASH_FRAME, 0, 0);
-                }
-
-                next_tick += frame_period;
-                auto now = std::chrono::steady_clock::now();
-                if (next_tick > now) {
-                    std::this_thread::sleep_until(next_tick);
-                } else {
-                    next_tick = now;
-                }
-            }
-
-            CloseHandle(hRead);
-            {
-                std::lock_guard<std::mutex> lk(proc_mu_);
-                if (dec_proc_) {
-                    TerminateProcess(dec_proc_, 0);
-                    WaitForSingleObject(dec_proc_, 800);
-                    CloseHandle(dec_proc_);
-                    dec_proc_ = nullptr;
-                }
-            }
             playing_.store(false);
-            if (hwnd_ && IsWindow(hwnd_)) {
-                PostMessageW(hwnd_, WM_WIR_DASH_FRAME, 1, 0);
-            }
+            if (hwnd_ && IsWindow(hwnd_)) PostMessageW(hwnd_, WM_WIR_DASH_FRAME, 1, 0);
+            log_hub().log("TRACE", "dashboard", "Playback thread finished: frames=" + std::to_string(decoded_frames_.load()));
         });
     }
 
     void refresh_clips(bool autoplay_first = false) {
-        if (!list_hwnd_) return;
-        SendMessageW(list_hwnd_, LB_RESETCONTENT, 0, 0);
+        auto clip_dir = resolve_clip_dir(cfg_);
+        log_hub().log("TRACE", "dashboard", "Refreshing clip library from " + clip_dir.string() + " (sort=" + sort_mode_ + ")");
         clips_.clear();
-        auto arr = list_clips_json(resolve_clip_dir(cfg_), cfg_.value("dashboard_sort", std::string("newest")));
-        for (const auto& c : arr) {
-            clips_.push_back(c);
-            std::string label = c.value("name", std::string("clip")) + "  (" + c.value("size_human", std::string("")) + ")";
-            SendMessageW(list_hwnd_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(utf8_to_wide(label).c_str()));
-        }
+        auto arr = list_clips_json(clip_dir, sort_mode_);
+        for (const auto& c : arr) clips_.push_back(c);
+        scroll_y_ = 0;
         if (!clips_.empty()) {
-            selected_idx_ = 0;
-            SendMessageW(list_hwnd_, LB_SETCURSEL, 0, 0);
+            selected_idx_ = std::clamp(selected_idx_, 0, static_cast<int>(clips_.size()) - 1);
             if (autoplay_first) {
+                selected_idx_ = 0;
                 start_playback(clips_[0].value("path", std::string("")), 0.0);
             }
         } else {
             selected_idx_ = -1;
+            current_clip_path_.clear();
+            current_clip_name_.clear();
+            has_frame_ = false;
         }
-        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        log_hub().log("INFO", "dashboard", "Loaded " + std::to_string(clips_.size()) + " clip(s) into Cyberpunk Dashboard");
+        if (hwnd_) {
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            layout(rc.right - rc.left, rc.bottom - rc.top);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
     }
 
     void layout(int w, int h) {
-        int left_w = 320;
-        int pad = 16;
-        int top_y = 64;
-        if (list_hwnd_) MoveWindow(list_hwnd_, pad, top_y, left_w, std::max(100, h - top_y - 58), TRUE);
-        int by = h - 46;
-        if (btn_refresh_) MoveWindow(btn_refresh_, pad, by, 98, 32, TRUE);
-        if (btn_open_)    MoveWindow(btn_open_, pad + 106, by, 108, 32, TRUE);
-        if (btn_delete_)  MoveWindow(btn_delete_, pad + 222, by, 98, 32, TRUE);
+        buttons_.clear();
+        const int pad = 18;
+        const int hdr_h = 62;
+        const int left_w = std::clamp(w / 3, 300, 380);
 
-        int rx = left_w + pad * 2;
-        int rw = std::max(320, w - rx - pad);
-        int vh = std::max(200, h - top_y - 104);
-        video_rc_ = {rx, top_y, rx + rw, top_y + vh};
-        seek_rc_  = {rx, video_rc_.bottom + 14, rx + rw, video_rc_.bottom + 28};
+        // Header right-side buttons
+        int bx = w - pad;
+        auto push_hdr_btn = [&](BtnId id, const std::wstring& lbl, int bw, bool accent = false, bool danger = false, bool active = false) {
+            bx -= bw;
+            buttons_.push_back({id, {bx, 15, bx + bw, 47}, lbl, accent, danger, active});
+            bx -= 8;
+        };
+        push_hdr_btn(BTN_CLOSE, L"✕ Close", 86, false, true, false);
+        push_hdr_btn(BTN_OPEN_DIR, L"Open Folder", 104, false, false, false);
+        push_hdr_btn(BTN_REFRESH, L"Refresh", 82, false, false, false);
+        bx -= 10;
+        push_hdr_btn(BTN_SORT_LARGEST, L"Largest", 74, false, false, sort_mode_ == "largest");
+        push_hdr_btn(BTN_SORT_OLDEST, L"Oldest", 68, false, false, sort_mode_ == "oldest");
+        push_hdr_btn(BTN_SORT_NEWEST, L"Newest", 74, false, false, sort_mode_ == "newest");
 
-        int ty = seek_rc_.bottom + 14;
-        if (btn_play_)    MoveWindow(btn_play_, rx, ty, 110, 34, TRUE);
-        if (btn_restart_) MoveWindow(btn_restart_, rx + 120, ty, 100, 34, TRUE);
+        // Left clip list viewport
+        list_rc_ = {pad, hdr_h + 14, pad + left_w, std::max(hdr_h + 140, h - pad)};
+        int total_list_h = static_cast<int>(clips_.size()) * 78 + 12;
+        int view_h = list_rc_.bottom - list_rc_.top;
+        max_scroll_y_ = std::max(0, total_list_h - view_h);
+        scroll_y_ = std::clamp(scroll_y_, 0, max_scroll_y_);
+
+        // Right video player stage
+        int rx = list_rc_.right + 18;
+        int rw = std::max(360, w - rx - pad);
+        int vh = std::max(220, h - hdr_h - 134);
+        video_rc_ = {rx, hdr_h + 14, rx + rw, hdr_h + 14 + vh};
+        seek_rc_  = {rx, video_rc_.bottom + 16, rx + rw, video_rc_.bottom + 34};
+
+        // Bottom transport bar buttons
+        int ty = seek_rc_.bottom + 16;
+        int tx = rx;
+        auto push_tr_btn = [&](BtnId id, const std::wstring& lbl, int bw, bool accent = false, bool danger = false) {
+            buttons_.push_back({id, {tx, ty, tx + bw, ty + 36}, lbl, accent, danger, false});
+            tx += bw + 10;
+        };
+        push_tr_btn(BTN_PLAY_PAUSE, playing_.load() ? L"⏸ Pause" : L"▶ Play", 108, true, false);
+        push_tr_btn(BTN_RESTART, L"⟲ Restart", 98, false, false);
+        push_tr_btn(BTN_OPEN_EXT, L"External Player", 122, false, false);
+        // Delete button right-aligned
+        buttons_.push_back({BTN_DELETE, {video_rc_.right - 96, ty, video_rc_.right, ty + 36}, L"🗑 Delete", false, true, false});
     }
 
     void paint(HDC hdc, int w, int h) {
+        if (w <= 0 || h <= 0) return;
         HDC mem = CreateCompatibleDC(hdc);
         HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
         HGDIOBJ old_bmp = SelectObject(mem, bmp);
+
+        Gdiplus::Color c_accent = parse_gdip_color(cfg_.value("gui_accent_color", std::string("#fcee0a")), 255, Gdiplus::Color(255, 252, 238, 10));
+        Gdiplus::Color c_cyan   = parse_gdip_color(cfg_.value("dashboard_accent_color", std::string("#00f0ff")), 255, Gdiplus::Color(255, 0, 240, 255));
+        Gdiplus::Color c_bg     = parse_gdip_color(cfg_.value("dashboard_bg_color", std::string("#0a0b10")), 255, Gdiplus::Color(255, 10, 11, 16));
+        Gdiplus::Color c_crim(255, 255, 0, 60);
 
         {
             Gdiplus::Graphics g(mem);
             g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
             g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
 
-            // Night City canvas
-            Gdiplus::SolidBrush bg(Gdiplus::Color(255, 10, 11, 16));
-            g.FillRectangle(&bg, 0, 0, w, h);
+            // Background with subtle cyberpunk radial gradient feel
+            Gdiplus::LinearGradientBrush bg_br(
+                Gdiplus::Point(0, 0), Gdiplus::Point(w, h),
+                Gdiplus::Color(255, static_cast<BYTE>(std::min(255, c_bg.GetR() + 6)),
+                               static_cast<BYTE>(std::min(255, c_bg.GetG() + 9)),
+                               static_cast<BYTE>(std::min(255, c_bg.GetB() + 18))),
+                c_bg);
+            g.FillRectangle(&bg_br, 0, 0, w, h);
 
-            // Header bar
-            Gdiplus::SolidBrush hdr(Gdiplus::Color(255, 17, 19, 28));
-            g.FillRectangle(&hdr, 0, 0, w, 52);
-            Gdiplus::Pen cyan_pen(Gdiplus::Color(255, 0, 240, 255), 1.5f);
-            g.DrawLine(&cyan_pen, 0, 52, w, 52);
+            // Glossy HUD Header Bar
+            Gdiplus::LinearGradientBrush hdr_br(
+                Gdiplus::Point(0, 0), Gdiplus::Point(0, 62),
+                Gdiplus::Color(255, 22, 26, 42), Gdiplus::Color(255, 12, 14, 24));
+            g.FillRectangle(&hdr_br, 0, 0, w, 62);
+            Gdiplus::Pen hdr_line(Gdiplus::Color(180, c_cyan.GetR(), c_cyan.GetG(), c_cyan.GetB()), 1.5f);
+            g.DrawLine(&hdr_line, 0, 62, w, 62);
 
             Gdiplus::FontFamily ff(L"Segoe UI");
-            Gdiplus::Font f_title(&ff, 13.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
-            Gdiplus::Font f_sub(&ff, 9.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
-            Gdiplus::SolidBrush yellow_br(Gdiplus::Color(255, 252, 238, 10));
-            Gdiplus::SolidBrush cyan_br(Gdiplus::Color(255, 0, 240, 255));
-            Gdiplus::SolidBrush muted_br(Gdiplus::Color(255, 136, 153, 176));
-            Gdiplus::SolidBrush white_br(Gdiplus::Color(255, 242, 245, 250));
-
-            g.DrawString(L"DASHBOARD // UNIVERSAL PLAYER", -1, &f_title, Gdiplus::PointF(54.0f, 14.0f), &yellow_br);
-
-            std::wstring clip_info = current_clip_name_.empty()
-                ? L"Select a clip to play via Universal FFmpeg Decoder"
-                : utf8_to_wide(current_clip_name_);
-            Gdiplus::StringFormat sf_clip;
-            sf_clip.SetAlignment(Gdiplus::StringAlignmentFar);
-            sf_clip.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-            sf_clip.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-            g.DrawString(clip_info.c_str(), -1, &f_sub,
-                         Gdiplus::RectF(370.0f, 18.0f, static_cast<float>(std::max(140, w - 386)), 22.0f),
-                         &sf_clip, &cyan_br);
-
-            // Video frame border
-            Gdiplus::SolidBrush vbg(Gdiplus::Color(255, 6, 7, 11));
-            g.FillRectangle(&vbg, static_cast<INT>(video_rc_.left), static_cast<INT>(video_rc_.top),
-                            static_cast<INT>(video_rc_.right - video_rc_.left), static_cast<INT>(video_rc_.bottom - video_rc_.top));
-            g.DrawRectangle(&cyan_pen, static_cast<INT>(video_rc_.left - 1), static_cast<INT>(video_rc_.top - 1),
-                            static_cast<INT>((video_rc_.right - video_rc_.left) + 2), static_cast<INT>((video_rc_.bottom - video_rc_.top) + 2));
-
-            // Seek bar
-            Gdiplus::SolidBrush track_br(Gdiplus::Color(255, 28, 33, 48));
-            g.FillRectangle(&track_br, static_cast<INT>(seek_rc_.left), static_cast<INT>(seek_rc_.top + 3),
-                            static_cast<INT>(seek_rc_.right - seek_rc_.left), 8);
-            double frac = (total_sec_ > 0.01) ? std::clamp(cur_sec_ / total_sec_, 0.0, 1.0) : 0.0;
-            int fill_w = static_cast<int>((seek_rc_.right - seek_rc_.left) * frac);
-            Gdiplus::SolidBrush fill_br(Gdiplus::Color(255, 252, 238, 10));
-            if (fill_w > 0) g.FillRectangle(&fill_br, static_cast<INT>(seek_rc_.left), static_cast<INT>(seek_rc_.top + 3), fill_w, 8);
-            g.FillEllipse(&cyan_br, static_cast<INT>(seek_rc_.left + fill_w - 6), static_cast<INT>(seek_rc_.top + 1), 12, 12);
-
-            // Live timestamp & frame badge
-            std::string ts = fmt_time(cur_sec_) + " / " + fmt_time(total_sec_) +
-                             "   |   Frame " + std::to_string(decoded_frames_.load()) +
-                             (playing_.load() ? "   [PLAYING]" : "   [PAUSED]");
             Gdiplus::FontFamily mono(L"Consolas");
-            Gdiplus::Font f_mono(&mono, 10.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
-            g.DrawString(utf8_to_wide(ts).c_str(), -1, &f_mono,
-                         Gdiplus::PointF(static_cast<float>(video_rc_.left + 236), static_cast<float>(seek_rc_.bottom + 20)),
-                         &white_br);
+            Gdiplus::Font f_title(&ff, 12.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+            Gdiplus::Font f_btn(&ff, 9.2f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+            Gdiplus::Font f_card(&ff, 9.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+            Gdiplus::Font f_sub(&ff, 8.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+            Gdiplus::Font f_mono(&mono, 9.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
 
-            if (!has_frame_) {
-                g.DrawString(L"NO ACTIVE VIDEO FRAME — Record & Save a Clip to Preview", -1, &f_sub,
-                             Gdiplus::PointF(static_cast<float>(video_rc_.left + 40),
-                                             static_cast<float>((video_rc_.top + video_rc_.bottom) / 2 - 10)),
-                             &muted_br);
+            Gdiplus::SolidBrush br_accent(c_accent);
+            Gdiplus::SolidBrush br_cyan(c_cyan);
+            Gdiplus::SolidBrush br_white(Gdiplus::Color(255, 242, 245, 250));
+            Gdiplus::SolidBrush br_dim(Gdiplus::Color(255, 136, 153, 176));
+            Gdiplus::SolidBrush br_dark(Gdiplus::Color(255, 9, 10, 15));
+
+            g.DrawString(L"CLIPS DASHBOARD // UNIVERSAL PLAYER", -1, &f_title, Gdiplus::PointF(58.0f, 12.0f), &br_accent);
+            std::wstring sub = std::to_wstring(clips_.size()) + L" clip(s)  •  In-Process libav* Decoder  •  Esc to close";
+            g.DrawString(sub.c_str(), -1, &f_sub, Gdiplus::PointF(58.0f, 36.0f), &br_dim);
+
+            // Left Clip Library Panel
+            {
+                Gdiplus::GraphicsPath lp;
+                add_round_rect(lp, static_cast<float>(list_rc_.left), static_cast<float>(list_rc_.top),
+                               static_cast<float>(list_rc_.right - list_rc_.left),
+                               static_cast<float>(list_rc_.bottom - list_rc_.top), 8.0f);
+                Gdiplus::SolidBrush pbg(Gdiplus::Color(235, 14, 17, 27));
+                g.FillPath(&pbg, &lp);
+                Gdiplus::Pen pbdr(Gdiplus::Color(90, c_cyan.GetR(), c_cyan.GetG(), c_cyan.GetB()), 1.0f);
+                g.DrawPath(&pbdr, &lp);
+
+                // Clip card rendering inside clipped region
+                g.SetClip(Gdiplus::Rect(list_rc_.left + 2, list_rc_.top + 2,
+                                        list_rc_.right - list_rc_.left - 4,
+                                        list_rc_.bottom - list_rc_.top - 4));
+                clip_card_rects_.resize(clips_.size());
+                if (clips_.empty()) {
+                    Gdiplus::StringFormat sf_c;
+                    sf_c.SetAlignment(Gdiplus::StringAlignmentCenter);
+                    sf_c.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+                    g.DrawString(L"No clips saved yet.\nPress Alt+F10 while recording\nto capture an instant replay.",
+                                 -1, &f_sub,
+                                 Gdiplus::RectF(static_cast<float>(list_rc_.left + 12), static_cast<float>(list_rc_.top + 12),
+                                                static_cast<float>(list_rc_.right - list_rc_.left - 24),
+                                                static_cast<float>(list_rc_.bottom - list_rc_.top - 24)),
+                                 &sf_c, &br_dim);
+                } else {
+                    int cy = list_rc_.top + 8 - scroll_y_;
+                    int cw = (list_rc_.right - list_rc_.left) - 18;
+                    for (size_t i = 0; i < clips_.size(); ++i) {
+                        RECT cr{list_rc_.left + 8, cy, list_rc_.left + 8 + cw, cy + 70};
+                        clip_card_rects_[i] = cr;
+                        if (cr.bottom >= list_rc_.top && cr.top <= list_rc_.bottom) {
+                            bool sel = (static_cast<int>(i) == selected_idx_);
+                            bool hov = (static_cast<int>(i) == hover_clip_idx_);
+                            Gdiplus::GraphicsPath cp;
+                            add_round_rect(cp, static_cast<float>(cr.left), static_cast<float>(cr.top),
+                                           static_cast<float>(cr.right - cr.left), static_cast<float>(cr.bottom - cr.top), 6.0f);
+                            Gdiplus::SolidBrush cbg(sel ? Gdiplus::Color(255, 26, 33, 52)
+                                                        : (hov ? Gdiplus::Color(255, 21, 26, 42)
+                                                               : Gdiplus::Color(255, 16, 20, 32)));
+                            g.FillPath(&cbg, &cp);
+                            Gdiplus::Pen cbdr(sel ? c_accent
+                                                  : (hov ? c_cyan : Gdiplus::Color(55, 0, 240, 255)),
+                                              sel ? 1.8f : 1.0f);
+                            g.DrawPath(&cbdr, &cp);
+
+                            // Left neon bar for selected clip
+                            if (sel) {
+                                Gdiplus::SolidBrush bar(c_cyan);
+                                g.FillRectangle(&bar, cr.left + 2, cr.top + 8, 3, (cr.bottom - cr.top) - 16);
+                            }
+
+                            std::wstring cname = utf8_to_wide(clips_[i].value("name", std::string("clip")));
+                            std::wstring cmeta = utf8_to_wide(clips_[i].value("size_human", std::string("")) +
+                                                              "  •  " + clips_[i].value("mtime_str", std::string("")));
+                            Gdiplus::StringFormat sf_el;
+                            sf_el.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+                            sf_el.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+                            g.DrawString(cname.c_str(), -1, &f_card,
+                                         Gdiplus::RectF(static_cast<float>(cr.left + 12), static_cast<float>(cr.top + 10),
+                                                        static_cast<float>(cw - 20), 22.0f),
+                                         &sf_el, sel ? &br_accent : &br_white);
+                            g.DrawString(cmeta.c_str(), -1, &f_sub,
+                                         Gdiplus::RectF(static_cast<float>(cr.left + 12), static_cast<float>(cr.top + 38),
+                                                        static_cast<float>(cw - 20), 20.0f),
+                                         &sf_el, &br_dim);
+                        }
+                        cy += 78;
+                    }
+                }
+                g.ResetClip();
+            }
+
+            // Video Viewport Frame
+            {
+                Gdiplus::SolidBrush vbg(Gdiplus::Color(255, 5, 6, 10));
+                g.FillRectangle(&vbg, static_cast<INT>(video_rc_.left), static_cast<INT>(video_rc_.top),
+                                static_cast<INT>(video_rc_.right - video_rc_.left),
+                                static_cast<INT>(video_rc_.bottom - video_rc_.top));
+                Gdiplus::Pen vpen(c_cyan, 1.5f);
+                g.DrawRectangle(&vpen, static_cast<INT>(video_rc_.left - 1), static_cast<INT>(video_rc_.top - 1),
+                                static_cast<INT>(video_rc_.right - video_rc_.left + 2),
+                                static_cast<INT>(video_rc_.bottom - video_rc_.top + 2));
+
+                // Cyberpunk corner accent ticks
+                Gdiplus::Pen apen(c_accent, 2.5f);
+                g.DrawLine(&apen, video_rc_.left - 2, video_rc_.top - 2, video_rc_.left + 22, video_rc_.top - 2);
+                g.DrawLine(&apen, video_rc_.left - 2, video_rc_.top - 2, video_rc_.left - 2, video_rc_.top + 22);
+                g.DrawLine(&apen, video_rc_.right + 2, video_rc_.bottom + 2, video_rc_.right - 22, video_rc_.bottom + 2);
+                g.DrawLine(&apen, video_rc_.right + 2, video_rc_.bottom + 2, video_rc_.right + 2, video_rc_.bottom - 22);
+
+                if (!has_frame_) {
+                    Gdiplus::StringFormat sf_c;
+                    sf_c.SetAlignment(Gdiplus::StringAlignmentCenter);
+                    sf_c.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+                    g.DrawString(L"SELECT A CLIP TO PLAY VIA UNIVERSAL IN-PROCESS LIBAV* DECODER",
+                                 -1, &f_card,
+                                 Gdiplus::RectF(static_cast<float>(video_rc_.left), static_cast<float>(video_rc_.top),
+                                                static_cast<float>(video_rc_.right - video_rc_.left),
+                                                static_cast<float>(video_rc_.bottom - video_rc_.top)),
+                                 &sf_c, &br_dim);
+                }
+            }
+
+            // Interactive Glowing Seek Bar
+            {
+                int sx = seek_rc_.left, sy = seek_rc_.top + 5;
+                int sw = seek_rc_.right - seek_rc_.left;
+                Gdiplus::GraphicsPath tp;
+                add_round_rect(tp, static_cast<float>(sx), static_cast<float>(sy), static_cast<float>(sw), 8.0f, 4.0f);
+                Gdiplus::SolidBrush tbg(Gdiplus::Color(255, 24, 30, 46));
+                g.FillPath(&tbg, &tp);
+
+                double frac = (total_sec_ > 0.01) ? std::clamp(cur_sec_ / total_sec_, 0.0, 1.0) : 0.0;
+                int fw = static_cast<int>(sw * frac);
+                if (fw > 2) {
+                    Gdiplus::GraphicsPath fp;
+                    add_round_rect(fp, static_cast<float>(sx), static_cast<float>(sy), static_cast<float>(fw), 8.0f, 4.0f);
+                    Gdiplus::LinearGradientBrush fbr(Gdiplus::Point(sx, sy), Gdiplus::Point(sx + std::max(4, fw), sy), c_cyan, c_accent);
+                    g.FillPath(&fbr, &fp);
+                }
+                g.FillEllipse(&br_accent, sx + fw - 7, sy - 3, 14, 14);
+                Gdiplus::Pen thumb_pen(c_cyan, 1.5f);
+                g.DrawEllipse(&thumb_pen, sx + fw - 7, sy - 3, 14, 14);
+            }
+
+            // Timecode & Frame Telemetry
+            {
+                std::string ts = fmt_time(cur_sec_) + " / " + fmt_time(total_sec_) +
+                                 "   |   Frame " + std::to_string(decoded_frames_.load()) +
+                                 (playing_.load() ? "   [PLAYING]" : "   [PAUSED]");
+                g.DrawString(utf8_to_wide(ts).c_str(), -1, &f_mono,
+                             Gdiplus::PointF(static_cast<float>(video_rc_.left + 358), static_cast<float>(seek_rc_.bottom + 24)),
+                             &br_white);
+            }
+
+            // Render All Glossy Cyberpunk Buttons
+            Gdiplus::StringFormat sf_btn;
+            sf_btn.SetAlignment(Gdiplus::StringAlignmentCenter);
+            sf_btn.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            for (const auto& b : buttons_) {
+                bool hov = (b.id == hover_btn_);
+                float bx = static_cast<float>(b.rc.left), by = static_cast<float>(b.rc.top);
+                float bw = static_cast<float>(b.rc.right - b.rc.left), bh = static_cast<float>(b.rc.bottom - b.rc.top);
+                Gdiplus::GraphicsPath bp;
+                add_round_rect(bp, bx, by, bw, bh, 5.0f);
+
+                if (b.accent || b.active) {
+                    Gdiplus::LinearGradientBrush gb(Gdiplus::Point(b.rc.left, b.rc.top), Gdiplus::Point(b.rc.left, b.rc.bottom),
+                                                    c_accent, Gdiplus::Color(255, 210, 194, 0));
+                    g.FillPath(&gb, &bp);
+                    Gdiplus::Pen pen(hov ? Gdiplus::Color(255, 255, 255, 255) : c_accent, 1.2f);
+                    g.DrawPath(&pen, &bp);
+                    g.DrawString(b.label.c_str(), -1, &f_btn, Gdiplus::RectF(bx, by, bw, bh), &sf_btn, &br_dark);
+                } else if (b.danger) {
+                    Gdiplus::LinearGradientBrush gb(Gdiplus::Point(b.rc.left, b.rc.top), Gdiplus::Point(b.rc.left, b.rc.bottom),
+                                                    hov ? Gdiplus::Color(255, 255, 36, 86) : Gdiplus::Color(255, 220, 14, 62),
+                                                    Gdiplus::Color(255, 160, 0, 38));
+                    g.FillPath(&gb, &bp);
+                    Gdiplus::Pen pen(hov ? Gdiplus::Color(255, 255, 140, 170) : c_crim, 1.2f);
+                    g.DrawPath(&pen, &bp);
+                    g.DrawString(b.label.c_str(), -1, &f_btn, Gdiplus::RectF(bx, by, bw, bh), &sf_btn, &br_white);
+                } else {
+                    Gdiplus::LinearGradientBrush gb(Gdiplus::Point(b.rc.left, b.rc.top), Gdiplus::Point(b.rc.left, b.rc.bottom),
+                                                    hov ? Gdiplus::Color(255, 36, 44, 68) : Gdiplus::Color(255, 24, 30, 48),
+                                                    Gdiplus::Color(255, 14, 18, 30));
+                    g.FillPath(&gb, &bp);
+                    Gdiplus::Pen pen(hov ? c_cyan : Gdiplus::Color(115, c_cyan.GetR(), c_cyan.GetG(), c_cyan.GetB()), 1.1f);
+                    g.DrawPath(&pen, &bp);
+                    g.DrawString(b.label.c_str(), -1, &f_btn, Gdiplus::RectF(bx, by, bw, bh), &sf_btn, &br_white);
+                }
             }
         }
 
         if (icon_big_) {
-            DrawIconEx(mem, 14, 10, icon_big_, 32, 32, 0, nullptr, DI_NORMAL);
+            DrawIconEx(mem, 16, 15, icon_big_, 32, 32, 0, nullptr, DI_NORMAL);
         }
 
         // Blit decoded BGR24 frame cleanly via StretchDIBits
@@ -389,7 +503,7 @@ class NativeDashboardWindow {
                 BITMAPINFO bmi{};
                 bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
                 bmi.bmiHeader.biWidth = VID_W;
-                bmi.bmiHeader.biHeight = -VID_H; // top-down
+                bmi.bmiHeader.biHeight = -VID_H;
                 bmi.bmiHeader.biPlanes = 1;
                 bmi.bmiHeader.biBitCount = 24;
                 bmi.bmiHeader.biCompression = BI_RGB;
@@ -407,6 +521,53 @@ class NativeDashboardWindow {
         SelectObject(mem, old_bmp);
         DeleteObject(bmp);
         DeleteDC(mem);
+    }
+
+    void handle_button_click(BtnId id) {
+        log_hub().log("TRACE", "dashboard", "Dashboard button clicked: id=" + std::to_string(static_cast<int>(id)));
+        switch (id) {
+            case BTN_SORT_NEWEST:  sort_mode_ = "newest";  refresh_clips(false); break;
+            case BTN_SORT_OLDEST:  sort_mode_ = "oldest";  refresh_clips(false); break;
+            case BTN_SORT_LARGEST: sort_mode_ = "largest"; refresh_clips(false); break;
+            case BTN_REFRESH:      refresh_clips(false); break;
+            case BTN_OPEN_DIR:     open_path(resolve_clip_dir(cfg_)); break;
+            case BTN_CLOSE:        close_and_stop(); break;
+            case BTN_PLAY_PAUSE: {
+                if (!current_clip_path_.empty()) {
+                    if (playing_.load()) {
+                        playing_.store(false);
+                        log_hub().log("INFO", "dashboard", "Paused clip playback");
+                    } else if (dec_th_.joinable()) {
+                        playing_.store(true);
+                        log_hub().log("INFO", "dashboard", "Resumed clip playback");
+                    } else {
+                        start_playback(current_clip_path_, 0.0);
+                    }
+                    RECT rc{}; GetClientRect(hwnd_, &rc);
+                    layout(rc.right - rc.left, rc.bottom - rc.top);
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
+                break;
+            }
+            case BTN_RESTART:
+                if (!current_clip_path_.empty()) start_playback(current_clip_path_, 0.0);
+                break;
+            case BTN_OPEN_EXT:
+                if (!current_clip_path_.empty()) open_path(current_clip_path_);
+                break;
+            case BTN_DELETE: {
+                if (selected_idx_ >= 0 && selected_idx_ < static_cast<int>(clips_.size())) {
+                    std::string del_path = clips_[selected_idx_].value("path", std::string(""));
+                    log_hub().log("INFO", "dashboard", "Deleting clip: " + del_path);
+                    stop_decoder();
+                    std::error_code ec;
+                    std::filesystem::remove(del_path, ec);
+                    refresh_clips(false);
+                }
+                break;
+            }
+            default: break;
+        }
     }
 
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -435,70 +596,81 @@ class NativeDashboardWindow {
                 EndPaint(hwnd, &ps);
                 return 0;
             }
-            case WM_WIR_DASH_FRAME:
-                if (wp == 1 && self->btn_play_) {
-                    SetWindowTextW(self->btn_play_, L"Play");
+            case WM_WIR_DASH_FRAME: {
+                if (wp == 1) {
+                    RECT rc{}; GetClientRect(hwnd, &rc);
+                    self->layout(rc.right - rc.left, rc.bottom - rc.top);
                 }
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
+            }
+            case WM_MOUSEMOVE: {
+                POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+                BtnId nh = BTN_NONE;
+                for (const auto& b : self->buttons_) {
+                    if (PtInRect(&b.rc, pt)) { nh = b.id; break; }
+                }
+                int nc = -1;
+                if (PtInRect(&self->list_rc_, pt)) {
+                    for (size_t i = 0; i < self->clip_card_rects_.size(); ++i) {
+                        if (PtInRect(&self->clip_card_rects_[i], pt)) { nc = static_cast<int>(i); break; }
+                    }
+                }
+                if (nh != self->hover_btn_ || nc != self->hover_clip_idx_) {
+                    self->hover_btn_ = nh;
+                    self->hover_clip_idx_ = nc;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            case WM_MOUSEWHEEL: {
+                int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                self->scroll_y_ = std::clamp(self->scroll_y_ - (delta / 2), 0, self->max_scroll_y_);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             case WM_LBUTTONDOWN: {
                 POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+                for (const auto& b : self->buttons_) {
+                    if (PtInRect(&b.rc, pt)) {
+                        self->handle_button_click(b.id);
+                        return 0;
+                    }
+                }
                 if (PtInRect(&self->seek_rc_, pt) && self->total_sec_ > 0.1 && !self->current_clip_path_.empty()) {
                     double frac = static_cast<double>(pt.x - self->seek_rc_.left) /
                                   std::max(1L, self->seek_rc_.right - self->seek_rc_.left);
                     self->start_playback(self->current_clip_path_, std::clamp(frac, 0.0, 0.98) * self->total_sec_);
+                    return 0;
                 }
-                return 0;
-            }
-            case WM_CTLCOLORLISTBOX: {
-                HDC hdc = reinterpret_cast<HDC>(wp);
-                SetTextColor(hdc, RGB(242, 245, 250));
-                SetBkColor(hdc, RGB(17, 19, 28));
-                return reinterpret_cast<LRESULT>(self->br_panel_);
-            }
-            case WM_COMMAND: {
-                int id = LOWORD(wp);
-                int code = HIWORD(wp);
-                if (id == ID_CLIP_LIST && code == LBN_SELCHANGE) {
-                    int idx = static_cast<int>(SendMessageW(self->list_hwnd_, LB_GETCURSEL, 0, 0));
-                    if (idx >= 0 && idx < static_cast<int>(self->clips_.size())) {
-                        self->selected_idx_ = idx;
-                        self->start_playback(self->clips_[idx].value("path", std::string("")), 0.0);
-                    }
-                } else if (id == ID_BTN_REFRESH) {
-                    self->refresh_clips(false);
-                } else if (id == ID_BTN_OPEN_DIR) {
-                    open_path(resolve_clip_dir(self->cfg_));
-                } else if (id == ID_BTN_DELETE) {
-                    if (self->selected_idx_ >= 0 && self->selected_idx_ < static_cast<int>(self->clips_.size())) {
-                        self->stop_decoder();
-                        std::error_code ec;
-                        std::filesystem::remove(self->clips_[self->selected_idx_].value("path", std::string("")), ec);
-                        self->refresh_clips(false);
-                    }
-                } else if (id == ID_BTN_PLAY_PAUSE) {
-                    if (!self->current_clip_path_.empty()) {
-                        if (self->playing_.load()) {
-                            self->playing_.store(false);
-                            SetWindowTextW(self->btn_play_, L"Play");
-                        } else if (self->dec_th_.joinable()) {
-                            self->playing_.store(true);
-                            SetWindowTextW(self->btn_play_, L"Pause");
-                        } else {
-                            self->start_playback(self->current_clip_path_, 0.0);
+                if (PtInRect(&self->list_rc_, pt)) {
+                    for (size_t i = 0; i < self->clip_card_rects_.size(); ++i) {
+                        if (PtInRect(&self->clip_card_rects_[i], pt)) {
+                            self->selected_idx_ = static_cast<int>(i);
+                            self->start_playback(self->clips_[i].value("path", std::string("")), 0.0);
+                            return 0;
                         }
-                        InvalidateRect(hwnd, nullptr, FALSE);
-                    }
-                } else if (id == ID_BTN_RESTART) {
-                    if (!self->current_clip_path_.empty()) {
-                        self->start_playback(self->current_clip_path_, 0.0);
                     }
                 }
                 return 0;
+            }
+            case WM_KEYDOWN: {
+                if (wp == VK_ESCAPE) { self->close_and_stop(); return 0; }
+                if (wp == VK_SPACE)  { self->handle_button_click(BTN_PLAY_PAUSE); return 0; }
+                if (wp == VK_UP && self->selected_idx_ > 0) {
+                    self->selected_idx_--;
+                    self->start_playback(self->clips_[self->selected_idx_].value("path", std::string("")), 0.0);
+                    return 0;
+                }
+                if (wp == VK_DOWN && self->selected_idx_ + 1 < static_cast<int>(self->clips_.size())) {
+                    self->selected_idx_++;
+                    self->start_playback(self->clips_[self->selected_idx_].value("path", std::string("")), 0.0);
+                    return 0;
+                }
+                break;
             }
             case WM_CLOSE:
-                self->stop_decoder();
-                ShowWindow(hwnd, SW_HIDE);
+                self->close_and_stop();
                 return 0;
             case WM_DESTROY:
                 self->stop_decoder();
@@ -516,18 +688,17 @@ public:
         if (hwnd_ && IsWindow(hwnd_)) DestroyWindow(hwnd_);
         if (icon_big_) DestroyIcon(icon_big_);
         if (icon_small_) DestroyIcon(icon_small_);
-        if (font_ui_) DeleteObject(font_ui_);
-        if (font_bold_) DeleteObject(font_bold_);
-        if (font_mono_) DeleteObject(font_mono_);
-        if (br_panel_) DeleteObject(br_panel_);
 #endif
     }
 
     void open(const nlohmann::json& cfg, const ResolvedTools& tools, bool focus_safe_overlay = false) {
 #ifdef _WIN32
+        log_hub().log("INFO", "dashboard", "NativeDashboardWindow::open() invoked (focus_safe=" +
+                      std::string(focus_safe_overlay ? "true" : "false") + ")");
         cfg_ = cfg;
         ffmpeg_bin_ = tools.ffmpeg;
         ffprobe_bin_ = tools.ffprobe;
+        sort_mode_ = cfg_.value("dashboard_sort", std::string("newest"));
 
         if (!hwnd_ || !IsWindow(hwnd_)) {
             static std::atomic<bool> reg{false};
@@ -543,15 +714,13 @@ public:
             }
             if (!icon_big_) icon_big_ = load_app_icon(32);
             if (!icon_small_) icon_small_ = load_app_icon(16);
-            if (!font_ui_) font_ui_ = CreateFontW(16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-            if (!font_bold_) font_bold_ = CreateFontW(16, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-            if (!br_panel_) br_panel_ = CreateSolidBrush(RGB(17, 19, 28));
 
             DWORD ex = focus_safe_overlay ? (WS_EX_NOACTIVATE | WS_EX_TOPMOST) : 0;
             int sw = GetSystemMetrics(SM_CXSCREEN);
             int sh = GetSystemMetrics(SM_CYSCREEN);
-            int w = 1080, h = 680;
-            hwnd_ = CreateWindowExW(ex, cls, L"Windows Instant Replay — Clip Dashboard & Universal Player",
+            int w = std::min(1180, std::max(860, sw - 80));
+            int h = std::min(720, std::max(580, sh - 80));
+            hwnd_ = CreateWindowExW(ex, cls, L"Windows Instant Replay v8.0.0 — Clips Dashboard & Universal Player",
                                     WS_OVERLAPPEDWINDOW, (sw - w) / 2, (sh - h) / 2, w, h,
                                     nullptr, nullptr, GetModuleHandleW(nullptr), this);
             if (!hwnd_) return;
@@ -560,30 +729,6 @@ public:
             DwmSetWindowAttribute(hwnd_, 20, &dark, sizeof(dark));
             SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon_big_));
             SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon_small_));
-
-            HINSTANCE hi = GetModuleHandleW(nullptr);
-            list_hwnd_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
-                                         WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-                                         0, 0, 100, 100, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(ID_CLIP_LIST)), hi, nullptr);
-            btn_refresh_ = CreateWindowW(L"BUTTON", L"Refresh", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                         0, 0, 80, 30, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(ID_BTN_REFRESH)), hi, nullptr);
-            btn_open_ = CreateWindowW(L"BUTTON", L"Open Folder", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                      0, 0, 90, 30, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(ID_BTN_OPEN_DIR)), hi, nullptr);
-            btn_delete_ = CreateWindowW(L"BUTTON", L"Delete", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                        0, 0, 80, 30, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(ID_BTN_DELETE)), hi, nullptr);
-            btn_play_ = CreateWindowW(L"BUTTON", L"Play / Pause", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                      0, 0, 100, 32, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(ID_BTN_PLAY_PAUSE)), hi, nullptr);
-            btn_restart_ = CreateWindowW(L"BUTTON", L"Restart", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                         0, 0, 90, 32, hwnd_, reinterpret_cast<HMENU>(static_cast<intptr_t>(ID_BTN_RESTART)), hi, nullptr);
-
-            for (HWND c : {list_hwnd_, btn_refresh_, btn_open_, btn_delete_, btn_play_, btn_restart_}) {
-                SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(font_ui_), TRUE);
-                SetWindowTheme(c, L"DarkMode_Explorer", nullptr);
-            }
-
-            RECT rc{};
-            GetClientRect(hwnd_, &rc);
-            layout(rc.right - rc.left, rc.bottom - rc.top);
         }
 
         refresh_clips(true);
@@ -611,6 +756,7 @@ public:
 
     void close_and_stop() {
 #ifdef _WIN32
+        log_hub().log("TRACE", "dashboard", "NativeDashboardWindow::close_and_stop()");
         stop_decoder();
         if (hwnd_ && IsWindow(hwnd_)) ShowWindow(hwnd_, SW_HIDE);
 #endif

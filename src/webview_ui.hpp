@@ -1,6 +1,6 @@
 #pragma once
 /**
- * OS-Native Microsoft Edge WebView2 Desktop Host for Windows Instant Replay v7.0.0-cpp23.
+ * OS-Native Microsoft Edge WebView2 Desktop Host for Windows Instant Replay v8.0.0-cpp23.
  *
  * - /SUBSYSTEM:WINDOWS native Win32 host window (WIR_NativeDesktopMainWnd)
  * - ZERO listening TCP sockets (0 HTTP ports): serves EMBEDDED_UI_HTML purely in-memory
@@ -57,7 +57,9 @@ inline constexpr UINT WM_WIR_SCROLL_TEST = WM_APP + 51; // wParam: scrollTop px
 inline constexpr UINT WM_WIR_TOGGLE_HELP = WM_APP + 52; // wParam: 1=open, 0=close
 inline constexpr UINT WM_WIR_OPEN_DASH   = WM_APP + 53;
 inline constexpr UINT WM_WIR_PREV_TOAST  = WM_APP + 54; // wParam: 0=clip, 1=toggle
-inline constexpr UINT WM_WIR_SET_TRACE   = WM_APP + 55;
+inline constexpr UINT WM_WIR_SET_TRACE       = WM_APP + 55;
+inline constexpr UINT WM_WIR_SAVE_CLIP       = WM_APP + 56;
+inline constexpr UINT WM_WIR_OPEN_FIELD_HELP = WM_APP + 57;
 
 #if defined(WIR_HAS_WEBVIEW2) && WIR_HAS_WEBVIEW2
 // Lightweight zero-dependency COM callback wrapper for WebView2 handlers
@@ -105,6 +107,7 @@ class WebViewDesktopApp {
     HICON icon_big_ = nullptr;
     HICON icon_sm_ = nullptr;
     SystemTrayIcon tray_;
+    UINT wm_taskbar_created_ = 0;
     NativeDashboardWindow dashboard_;
 
 #if defined(WIR_HAS_WEBVIEW2) && WIR_HAS_WEBVIEW2
@@ -179,7 +182,7 @@ class WebViewDesktopApp {
         nlohmann::json old_cfg = cfg_;
         log_hub().log_settings_diff(old_cfg, new_cfg);
 
-        // Live log_level change restarts log file from scratch (1:1 Python pyir_log.py)
+        // Live log_level change restarts log file from scratch (fresh timestamped log file)
         std::string old_lv = old_cfg.value("log_level", std::string("INFO"));
         std::string new_lv = new_cfg.value("log_level", std::string("INFO"));
         LogOptions lo{
@@ -209,7 +212,10 @@ class WebViewDesktopApp {
         watcher_.set_config(cfg_);
 
         // Rebind global hotkeys
-        hotkeys_.set("save", cfg_.value("hotkey", std::string("alt+f10")), [this] { engine_.save_clip_now(); });
+        hotkeys_.set("save", cfg_.value("hotkey", std::string("alt+f10")), [this] {
+            if (hwnd_) PostMessageW(hwnd_, WM_WIR_SAVE_CLIP, 0, 0);
+            else engine_.save_clip_now();
+        });
         hotkeys_.set("toggle", cfg_.value("toggle_hotkey", std::string("f8")), [this] {
             if (engine_.is_running()) {
                 engine_.stop();
@@ -244,6 +250,13 @@ class WebViewDesktopApp {
 
     void handle_ui_message(const nlohmann::json& m) {
         std::string act = m.value("action", std::string(""));
+        if (act != "poll") {
+            log_hub().log("TRACE", "gui_ipc", "UI->Native IPC action='" + act + "'");
+        }
+        if (act == "ui_log") {
+            log_hub().log("TRACE", "ui", m.value("message", std::string("")));
+            return;
+        }
         if (act == "init") {
             auto tools = engine_.tools();
             auto audio_devs = enumerate_wasapi_outputs();
@@ -540,6 +553,11 @@ class WebViewDesktopApp {
         auto* self = reinterpret_cast<WebViewDesktopApp*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
 
+        if (self->wm_taskbar_created_ != 0 && msg == self->wm_taskbar_created_) {
+            self->tray_.recreate_after_explorer_restart();
+            return 0;
+        }
+
         switch (msg) {
             case WM_SIZE: {
 #if defined(WIR_HAS_WEBVIEW2) && WIR_HAS_WEBVIEW2
@@ -588,27 +606,31 @@ class WebViewDesktopApp {
                 self->apply_saved_settings(nc);
                 return 0;
             }
+            case WM_WIR_SAVE_CLIP: {
+                log_hub().log("INFO", "hotkeys", "WM_WIR_SAVE_CLIP dispatching async clip save");
+                self->handle_ui_message({{"action", "save_clip"}});
+                return 0;
+            }
+            case WM_WIR_OPEN_FIELD_HELP: {
+                self->post_json_to_ui({{"type", "open_field_help"}, {"key", "video_encoder"}});
+                return 0;
+            }
             case WM_WIR_TRAYICON: {
-                if (lp == WM_LBUTTONDBLCLK || lp == WM_LBUTTONUP) {
+                UINT ev = SystemTrayIcon::decode_event(lp);
+                log_hub().log("TRACE", "tray", "WM_WIR_TRAYICON received: raw_lp=" + std::to_string(lp) + " ev=" + std::to_string(ev));
+                if (SystemTrayIcon::is_restore_event(ev)) {
+                    log_hub().log("INFO", "tray", "Tray icon restore event triggered");
                     self->restore_from_tray();
-                } else if (lp == WM_RBUTTONUP) {
-                    HMENU menu = CreatePopupMenu();
-                    AppendMenuW(menu, MF_STRING, 1001, L"Open Windows Instant Replay");
-                    AppendMenuW(menu, MF_STRING, 1002, self->engine_.is_running() ? L"Turn Off Recording" : L"Turn On Recording");
-                    AppendMenuW(menu, MF_STRING, 1003, L"Save Clip Now");
-                    AppendMenuW(menu, MF_STRING, 1004, L"Open Clips Dashboard");
-                    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(menu, MF_STRING, 1005, L"Quit");
-                    POINT pt{};
-                    GetCursorPos(&pt);
-                    SetForegroundWindow(hwnd);
-                    UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
-                    DestroyMenu(menu);
-                    if (cmd == 1001) self->restore_from_tray();
-                    else if (cmd == 1002) self->handle_ui_message({{"action", "toggle_record"}});
-                    else if (cmd == 1003) self->handle_ui_message({{"action", "save_clip"}});
-                    else if (cmd == 1004) self->dashboard_.open(self->cfg_, self->engine_.tools());
-                    else if (cmd == 1005) DestroyWindow(hwnd);
+                } else if (SystemTrayIcon::is_context_menu_event(ev)) {
+                    UINT cmd = self->tray_.track_context_menu(hwnd, self->engine_.is_running());
+                    if (cmd == TRAY_CMD_SHOW) self->restore_from_tray();
+                    else if (cmd == TRAY_CMD_TOGGLE) self->handle_ui_message({{"action", "toggle_record"}});
+                    else if (cmd == TRAY_CMD_SAVE_CLIP) self->handle_ui_message({{"action", "save_clip"}});
+                    else if (cmd == TRAY_CMD_DASHBOARD) self->dashboard_.open(self->cfg_, self->engine_.tools());
+                    else if (cmd == TRAY_CMD_TOAST_TEST) self->toast_.show("Instant Replay — Clip Saved", "Preview_Cyberpunk2077_60s.mp4 (142.8 MB)", self->cfg_, 2800);
+                    else if (cmd == TRAY_CMD_OPEN_CLIPS) open_path(resolve_clip_dir(self->cfg_));
+                    else if (cmd == TRAY_CMD_TRIM_RAM) self->handle_ui_message({{"action", "trim_ram"}});
+                    else if (cmd == TRAY_CMD_QUIT) DestroyWindow(hwnd);
                 }
                 return 0;
             }
@@ -676,7 +698,7 @@ public:
         int win_x = wa.left + std::max(0, (wa_w - win_w) / 2);
         int win_y = wa.top + std::max(0, (wa_h - win_h) / 2);
         hwnd_ = CreateWindowExW(
-            0, wc.lpszClassName, L"Windows Instant Replay v7.0.0",
+            0, wc.lpszClassName, L"Windows Instant Replay v8.0.0",
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             win_x, win_y, win_w, win_h,
             nullptr, nullptr, wc.hInstance, this);
@@ -691,7 +713,12 @@ public:
 
         // Dual Icon: System Tray Icon
         WTSRegisterSessionNotification(hwnd_, NOTIFY_FOR_THIS_SESSION);
-        tray_.create(hwnd_, L"Windows Instant Replay v7.0.0 — Ready");
+        wm_taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
+        tray_.create(hwnd_, L"Windows Instant Replay v8.0.0 — Ready");
+        hotkeys_.set("save", cfg_.value("hotkey", std::string("alt+f10")), [this] {
+            if (hwnd_) PostMessageW(hwnd_, WM_WIR_SAVE_CLIP, 0, 0);
+            else engine_.save_clip_now();
+        });
 
         // Register dashboard hotkey
         hotkeys_.set("dashboard", cfg_.value("dashboard_hotkey", std::string("alt+f9")), [this] {

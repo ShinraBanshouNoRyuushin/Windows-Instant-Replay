@@ -2,14 +2,14 @@
 /**
  * Native Win32 Focus-Safe Cyberpunk 2077 Overlays (GDI+ Anti-Aliased Edition).
  *
- * 1:1 Parity with pyir_overlays.py:
+ * 1:1 Parity with legacy overlays:
  *  - NativeClipToast: Clip Saved / Saving Clip pop-up with chamfered Cyberpunk 2077 2.5D HUD,
  *    live accent color, process badge, and icon.
  *  - show_toggle_popup(): Recording ON / OFF pop-up with toggle_popup_duration.
  *  - Uses WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED
  *    and answers WM_MOUSEACTIVATE with MA_NOACTIVATE so clicking it NEVER steals focus
  *    from a fullscreen game.
- *  - Full TRACE logging ("overlay shown: ...") matching pyir_overlays.py.
+ *  - Full TRACE logging ("overlay shown: ...") matching legacy overlays.
  */
 
 #include <algorithm>

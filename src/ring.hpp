@@ -1,7 +1,7 @@
 #pragma once
 /**
  * Continuous circular buffer ("clock ring") for MPEG-TS / Matroska / MP4 / NUT streams.
- * 1:1 port of pyir_ring.py:
+ * 1:1 port of legacy ring:
  *  - TsScanner: PAT -> PMT -> Video PID discovery, 33-bit PTS unwrapping, RAI keyframe indexing
  *  - _RamStore / _DiskStore: fixed-size circular ring in RAM or on disk
  *  - ClockRing: thread-safe feed(), pinned snapshot() so saves never overwrite active reads

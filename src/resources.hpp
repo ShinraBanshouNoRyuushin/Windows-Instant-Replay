@@ -1,6 +1,6 @@
 #pragma once
 /**
- * Windows-exclusive Resource & Memory Control (1:1 port of pyir_resources.py).
+ * Windows-exclusive Resource & Memory Control (1:1 port of legacy resources).
  *  - set_priority(): SetPriorityClass (idle, below_normal, normal, above_normal, high)
  *  - set_affinity(): SetProcessAffinityMask (e.g. "0-3,6")
  *  - set_io_priority(): NtSetInformationProcess(ProcessIoPriority) low vs normal
